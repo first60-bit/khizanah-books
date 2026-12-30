@@ -1,6 +1,7 @@
 # Dependencies & Build
 node_modules/
 dist/
+.test-dist/
 bun.lock
 *.log
 *.tsbuildinfo
@@ -25,3 +26,4 @@ firebase-applet-config.json
 .profile
 .gitconfig
 upload/
+first60-bit/

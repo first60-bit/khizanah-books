@@ -17,6 +17,10 @@
 /README.md
 /LICENSE
 /upload/
+/.test-dist/
+/tests/
+/tsconfig.test.json
+/first60-bit/
 /.android/
 /.gradle/
 /.bashrc

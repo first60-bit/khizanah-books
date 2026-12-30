@@ -36,7 +36,8 @@
 ```bash
 git clone https://github.com/first60-bit/khizanah-books.git
 cd khizanah-books
-npm install
+npm ci --ignore-scripts
+npm run check
 npm run build
 npm start
 ```
@@ -90,6 +91,34 @@ npm start
 
 ---
 
+## أمان التثبيت والبناء القابل للتكرار (Reproducible & Safe Build)
+
+- **إصدارات مثبّتة بدقة:** جميع الحزم في `package.json` مثبّتة بأرقام صريحة بدون `^` أو `~`، مع ملف قفل `package-lock.json` (`lockfileVersion: 3`) لضمان تكرار البناء نفسه على أي جهاز.
+- **فصل واضح للاعتماديات:** حزم التشغيل الفعلية (`express`، `react`، `react-dom`، `firebase`، `lucide-react`، `tesseract.js`، `@zxing/browser`، `@zxing/library`) موضوعة في `dependencies`، بينما أدوات البناء والفحص (`vite`، `typescript`، `eslint`، `@types/*`) في `devDependencies`.
+- **خلوّ `package.json` من سكربتات التثبيت:** لا يحتوي المشروع على `preinstall` أو `install` أو `postinstall`.
+- **يعمل بأمان مع `--ignore-scripts`:** تم التحقق من نجاح دورة البناء الكاملة دون تشغيل أي سكربتات من حزم خارجية:
+  - `npm ci --ignore-scripts` (تثبيت مطابق لملف القفل بدون تنفيذ سكربتات التثبيت)
+  - `npm run typecheck` (فحص أنواع TypeScript عبر `tsc --noEmit`)
+  - `npm test` (اختبارات آلية مدمجة عبر `node --test` لمحرّك التصنيف والتسكين وقواعد الأولوية وسعة الرفوف وإعادة التنظيم و`ISBN`)
+  - `npm run check` (يشغّل `typecheck` و`test` وفحص صياغة `server.js`)
+  - `npm run build` (`tsc --noEmit && vite build`)
+
+### جرد الحزم الفرعية التي تحتوي على `hasInstallScript` في `package-lock.json`
+
+لا تحتاج أي من هذه السكربتات للتشغيل أو البناء مع `npm ci --ignore-scripts`:
+
+| الحزمة الفرعية | النوع | سبب وجود السكربت | أثر التخطّي بـ `--ignore-scripts` |
+| --- | --- | --- | --- |
+| `@firebase/util@1.12.1` | تشغيل (عبر `firebase`) | يقرأ متغير `FIREBASE_WEBAPP_CONFIG` إن وُجد للتهيئة التلقائية | لا يؤثر؛ «خزانة» يقرأ إعداداته من الملف أو `VITE_FIREBASE_*` أو الوضع المحلي |
+| `esbuild@0.25.12` | تطوير (عبر `vite`) | فحص احتياطي للملف التنفيذي المناسب للمنصة | لا يؤثر؛ `npm` يثبّت حزمة `@esbuild/*` الاختيارية المطابقة للنظام مباشرة |
+| `fsevents@2.3.3` | تطوير اختياري (macOS) | مراقب ملفات أصلي خاص بنظام macOS فقط | لا يؤثر على Linux/CI/البناء |
+| `protobufjs@7.6.6` | تشغيل (عبر `firebase`) | يطبع تحذيراً نصياً عند اختلاف مخطط الإصدار فقط | لا يؤثر؛ لا ينفّذ توليد كود |
+| `tesseract.js@5.1.1` | تشغيل | يشغّل `opencollective-postinstall \|\| true` (رسالة تمويل) | لا يؤثر إطلاقاً |
+
+> **ملاحظة متوقعة عند التثبيت:** قد يظهر تحذير `EBADENGINE` غير ضار من حزمة `@zxing/library@0.23.0` على Node 22 لأن الحزمة تُجمَع للمتصفح عبر Vite ولا تُنفّذ داخل خادم Node.
+
+---
+
 ## حماية الخصوصية والأمان
 
 - ملفات الإعدادات الشخصية (`.firebaserc`، `firebase-applet-config.json`، `.env*`) مستبعدة تماماً عبر `.gitignore`.
@@ -105,13 +134,16 @@ npm start
 ```bash
 git clone https://github.com/first60-bit/khizanah-books.git
 cd khizanah-books
-npm install
+npm ci --ignore-scripts
+npm run check
 npm run build
 npm start
 # Runs at http://localhost:8080 (works immediately in Local / Personal Cloud mode)
 ```
 
-To enable Google Sign-In + Firestore cloud sync, copy `firebase-applet-config.example.json` to `firebase-applet-config.json` (or `.env.example` to `.env`), deploy `firestore.rules`, authorize your domain in Firebase Auth, then run `npm run build && npm start`.
+- **Safe & reproducible builds:** All versions in `package.json` are pinned (no `^`/`~`), runtime packages are placed under `dependencies`, `package-lock.json` is committed, and the project has zero lifecycle scripts. The 5 transitive packages declaring `hasInstallScript` (`@firebase/util`, `esbuild`, `fsevents`, `protobufjs`, `tesseract.js`) are safely skipped under `npm ci --ignore-scripts`.
+- **Checks & tests:** `npm run check` runs `tsc --noEmit`, built-in Node unit tests (`node --test tests/*.test.js` covering the classifier, placement rules, shelf overflow, reorg safety, and ISBN-10/13 validation), and `node --check server.js`.
+- **Optional cloud sync:** Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` (or `.env.example` to `.env`), deploy `firestore.rules`, authorize your domain in Firebase Auth, then run `npm run build && npm start`.
 
 ## الرخصة / License
 

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".test-dist",
+    "rootDir": "src",
+    "allowImportingTsExtensions": false
+  },
+  "include": [
+    "src/types.ts",
+    "src/data/deweyCatalog.ts",
+    "src/engine/classifier.ts",
+    "src/utils/isbn.ts"
+  ]
+}

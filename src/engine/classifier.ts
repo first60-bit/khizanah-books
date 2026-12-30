@@ -3,7 +3,7 @@ import {
   DEWEY_TABLE,
   getCategoryMeta,
   getDeweyLabel,
-} from '../data/deweyCatalog';
+} from '../data/deweyCatalog.js';
 import type {
   Book,
   ClassificationMode,
@@ -154,39 +154,46 @@ const KNOWN_AUTHORS: AuthorEntry[] = [
   { match: 'مصطفي محمود', categoryKey: 'philosophy', deweyCode: '100', label: 'الفكر والعلم والإيمان' },
 ];
 
+function hasWholeTerm(normalizedText: string, term: string): boolean {
+  const t = normalizeArabic(term);
+  if (!t) return false;
+  return ` ${normalizedText} `.includes(` ${t} `);
+}
+
 function inferDeweySubcode(normalizedAll: string, categoryKey: string): string {
-  const deweyRules: Array<{ code: string; terms: string[] }> = [
-    { code: '212', terms: ['تفسير', 'التفسير', 'معاني القران', 'تدبر'] },
-    { code: '213', terms: ['حديث', 'الحديث', 'صحيح', 'سنن', 'رياض الصالحين', 'الاربعين', 'الاربعون', 'مسند'] },
-    { code: '214', terms: ['عقيده', 'توحيد', 'ايمان', 'الاسماء الحسني', 'واسطيه', 'طحاويه'] },
-    { code: '215', terms: ['فقه', 'الاحكام', 'المغني', 'المجموع', 'طهاره', 'صلاه', 'زكاه', 'صيام', 'بيوع'] },
-    { code: '216', terms: ['اصول الفقه', 'مقاصد الشريعه', 'قواعد فقهيه'] },
-    { code: '217', terms: ['تزكيه', 'رقائق', 'الداء والدواء', 'مدارج', 'القلوب', 'الاذكار', 'دعاء', 'احياء علوم'] },
-    { code: '218', terms: ['سيره', 'الرحيق المختوم', 'نبويه', 'غزوات', 'شمائل'] },
-    { code: '219', terms: ['فتاوي', 'مجموع الفتاوي'] },
-    { code: '413', terms: ['معجم', 'قاموس', 'لسان العرب'] },
-    { code: '414', terms: ['بلاغه', 'اعجاز', 'بيان'] },
-    { code: '415', terms: ['نحو', 'صرف', 'اجروميه', 'الفيه', 'اعراب'] },
-    { code: '811', terms: ['ديوان', 'شعر', 'قصيده', 'شعراء', 'معلقات'] },
-    { code: '813', terms: ['روايه', 'قصه', 'قصص', 'novel', 'fiction'] },
-    { code: '814', terms: ['مقالات', 'خواطر', 'وحي القلم'] },
-    { code: '910', terms: ['رحله', 'رحلات', 'جغرافيا', 'اطلس'] },
-    { code: '920', terms: ['تراجم', 'اعلام', 'سير اعلام', 'مذكرات', 'ذكريات'] },
-    { code: '953', terms: ['السعوديه', 'الجزيره العربيه', 'نجد', 'الحجاز', 'الرياض'] },
-    { code: '956', terms: ['الاندلس', 'بغداد', 'دمشق', 'القدس', 'مصر', 'العثماني', 'العباسي'] },
-    { code: '158', terms: ['عادات', 'انتاجيه', 'تركيز', 'تطوير الذات', 'habits', 'productivity', 'atomic'] },
-    { code: '330', terms: ['اقتصاد', 'استثمار', 'مال', 'اسهم', 'ثروه', 'money', 'finance', 'investing'] },
-    { code: '658', terms: ['اداره', 'قياده', 'مشاريع', 'تسويق', 'business', 'management'] },
-    { code: '004', terms: ['برمجه', 'حاسب', 'خوارزميات', 'coding', 'programming', 'software', 'python'] },
-    { code: '006', terms: ['ذكاء اصطناعي', 'تعلم الاله', 'بيانات', 'ai', 'machine learning'] },
-    { code: '610', terms: ['طب', 'صحه', 'تغذيه', 'علاج', 'medicine', 'health'] },
-    { code: '520', terms: ['فلك', 'كون', 'فضاء', 'نجوم', 'astronomy', 'cosmos'] },
-    { code: '530', terms: ['فيزياء', 'نسبية', 'كم', 'physics'] },
-    { code: '745', terms: ['خط عربي', 'زخرفه', 'calligraphy'] },
+  const deweyRules: Array<{ categoryKey: string; code: string; terms: string[] }> = [
+    { categoryKey: 'islamic', code: '212', terms: ['تفسير', 'التفسير', 'معاني القران', 'تدبر'] },
+    { categoryKey: 'islamic', code: '213', terms: ['حديث', 'الحديث', 'صحيح', 'سنن', 'رياض الصالحين', 'الاربعين', 'الاربعون', 'مسند'] },
+    { categoryKey: 'islamic', code: '214', terms: ['عقيده', 'توحيد', 'ايمان', 'الاسماء الحسني', 'واسطيه', 'طحاويه'] },
+    { categoryKey: 'islamic', code: '215', terms: ['فقه', 'الاحكام', 'المغني', 'المجموع', 'طهاره', 'صلاه', 'زكاه', 'صيام', 'بيوع'] },
+    { categoryKey: 'islamic', code: '216', terms: ['اصول الفقه', 'مقاصد الشريعه', 'قواعد فقهيه'] },
+    { categoryKey: 'islamic', code: '217', terms: ['تزكيه', 'رقائق', 'الداء والدواء', 'مدارج', 'القلوب', 'الاذكار', 'دعاء', 'احياء علوم'] },
+    { categoryKey: 'islamic', code: '218', terms: ['سيره', 'الرحيق المختوم', 'نبويه', 'غزوات', 'شمائل'] },
+    { categoryKey: 'islamic', code: '219', terms: ['فتاوي', 'مجموع الفتاوي'] },
+    { categoryKey: 'language', code: '413', terms: ['معجم', 'قاموس', 'لسان العرب'] },
+    { categoryKey: 'language', code: '414', terms: ['بلاغه', 'اعجاز', 'بيان'] },
+    { categoryKey: 'language', code: '415', terms: ['نحو', 'صرف', 'اجروميه', 'الفيه', 'اعراب'] },
+    { categoryKey: 'literature', code: '811', terms: ['ديوان', 'شعر', 'قصيده', 'شعراء', 'معلقات'] },
+    { categoryKey: 'literature', code: '813', terms: ['روايه', 'قصه', 'قصص', 'novel', 'fiction'] },
+    { categoryKey: 'literature', code: '814', terms: ['مقالات', 'خواطر', 'وحي القلم'] },
+    { categoryKey: 'history', code: '910', terms: ['رحله', 'رحلات', 'جغرافيا', 'اطلس'] },
+    { categoryKey: 'history', code: '920', terms: ['تراجم', 'اعلام', 'سير اعلام', 'مذكرات', 'ذكريات'] },
+    { categoryKey: 'history', code: '953', terms: ['السعوديه', 'الجزيره العربيه', 'نجد', 'الحجاز', 'الرياض'] },
+    { categoryKey: 'history', code: '956', terms: ['الاندلس', 'بغداد', 'دمشق', 'القدس', 'مصر', 'العثماني', 'العباسي'] },
+    { categoryKey: 'self_dev', code: '158', terms: ['عادات', 'انتاجيه', 'تركيز', 'تطوير الذات', 'habits', 'productivity', 'atomic'] },
+    { categoryKey: 'social', code: '330', terms: ['اقتصاد', 'استثمار', 'مال', 'اسهم', 'ثروه', 'money', 'finance', 'investing'] },
+    { categoryKey: 'social', code: '658', terms: ['اداره', 'قياده', 'مشاريع', 'تسويق', 'business', 'management'] },
+    { categoryKey: 'technology', code: '004', terms: ['برمجه', 'حاسب', 'خوارزميات', 'coding', 'programming', 'software', 'python'] },
+    { categoryKey: 'technology', code: '006', terms: ['ذكاء اصطناعي', 'تعلم الاله', 'بيانات', 'ai', 'machine learning'] },
+    { categoryKey: 'technology', code: '610', terms: ['طب', 'صحه', 'تغذيه', 'علاج', 'medicine', 'health'] },
+    { categoryKey: 'science', code: '520', terms: ['فلك', 'كون', 'فضاء', 'نجوم', 'astronomy', 'cosmos'] },
+    { categoryKey: 'science', code: '530', terms: ['فيزياء', 'نسبية', 'كم', 'physics'] },
+    { categoryKey: 'arts', code: '745', terms: ['خط عربي', 'زخرفه', 'calligraphy'] },
   ];
 
   for (const rule of deweyRules) {
-    if (rule.terms.some((t) => normalizedAll.includes(normalizeArabic(t)))) {
+    if (rule.categoryKey !== categoryKey) continue;
+    if (rule.terms.some((t) => hasWholeTerm(normalizedAll, t))) {
       return rule.code;
     }
   }
