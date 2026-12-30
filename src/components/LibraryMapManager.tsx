@@ -4,6 +4,7 @@ import {
   BOOK_COVER_PALETTE,
   CATEGORY_CATALOG,
 } from '../data/deweyCatalog';
+import { getShelfUsedVolumes } from '../engine/classifier';
 import type { Book, MatchType, PlacementRule, Shelf, ShelfType } from '../types';
 
 interface LibraryMapManagerProps {
@@ -12,7 +13,7 @@ interface LibraryMapManagerProps {
   rules: PlacementRule[];
   onAddShelf: (shelf: Omit<Shelf, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteShelf: (shelfId: string) => Promise<void>;
-  onApplyPreset: (preset: 'arabic' | 'dewey') => Promise<void>;
+  onApplyPreset: (preset: 'arabic' | 'sharia' | 'dewey') => Promise<void>;
   onAddRule: (rule: Omit<PlacementRule, 'id' | 'ownerId' | 'createdAt'>) => Promise<void>;
   onDeleteRule: (ruleId: string) => Promise<void>;
 }
@@ -105,6 +106,13 @@ export const LibraryMapManager: React.FC<LibraryMapManagerProps> = ({
             onClick={() => void onApplyPreset('arabic')}
           >
             إضافة قالب المكتبة العربية
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void onApplyPreset('sharia')}
+          >
+            إضافة قالب المكتبة الشرعية المفصّل
           </button>
           <button
             type="button"
@@ -216,7 +224,7 @@ export const LibraryMapManager: React.FC<LibraryMapManagerProps> = ({
             </div>
 
             <div className="form-field">
-              <label className="form-label">السعة التقريبية (كتاب)</label>
+              <label className="form-label">السعة التقريبية (مجلد)</label>
               <input
                 className="input"
                 type="number"
@@ -386,6 +394,7 @@ export const LibraryMapManager: React.FC<LibraryMapManagerProps> = ({
             const count = books.filter(
               (b) => b.shelfId === s.id && b.readingStatus !== 'wishlist'
             ).length;
+            const usedVolumes = getShelfUsedVolumes(s.id, books);
             return (
               <div
                 key={s.id}
@@ -406,7 +415,7 @@ export const LibraryMapManager: React.FC<LibraryMapManagerProps> = ({
                     <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{s.name}</div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
                       {s.cabinetName} • {s.room} • ديوي {String(s.deweyStart).padStart(3, '0')}–
-                      {String(s.deweyEnd).padStart(3, '0')} • {count}/{s.capacity} كتاب
+                      {String(s.deweyEnd).padStart(3, '0')} • {count} كتاب ({usedVolumes}/{s.capacity} مجلد)
                     </div>
                   </div>
                 </div>

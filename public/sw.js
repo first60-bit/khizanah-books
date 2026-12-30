@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khizanah-shell-v5';
+const CACHE_NAME = 'khizanah-shell-v6';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -6,6 +6,8 @@ const APP_SHELL = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon.svg',
+  '/tessdata/ara.traineddata.gz',
+  '/ocr/worker/worker.min.js',
 ];
 
 const BYPASS_HOSTS = [
@@ -18,8 +20,6 @@ const BYPASS_HOSTS = [
   'accounts.google.com',
   'openlibrary.org',
   'api.github.com',
-  'jsdelivr.net',
-  'tessdata.projectnaptha.com',
 ];
 
 self.addEventListener('install', (event) => {

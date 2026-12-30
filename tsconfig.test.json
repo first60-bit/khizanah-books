@@ -10,6 +10,7 @@
     "src/types.ts",
     "src/data/deweyCatalog.ts",
     "src/engine/classifier.ts",
-    "src/utils/isbn.ts"
+    "src/utils/isbn.ts",
+    "src/utils/storageExport.ts"
   ]
 }

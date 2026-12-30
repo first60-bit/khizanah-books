@@ -3,9 +3,15 @@ import test from 'node:test';
 import {
   classifyBook,
   computeAutoReorganizePlan,
+  findDuplicateBooks,
+  getShelfNeighbors,
+  getShelfUsedVolumes,
   normalizeArabic,
 } from '../.test-dist/engine/classifier.js';
-import { createArabicStarterShelves } from '../.test-dist/data/deweyCatalog.js';
+import {
+  createArabicStarterShelves,
+  createShariaPresetShelves,
+} from '../.test-dist/data/deweyCatalog.js';
 
 const NOW = 1735520000000;
 
@@ -23,11 +29,14 @@ function makeBook(partial) {
     ownerId: 'test-user',
     title: partial.title || 'كتاب تجريبي',
     author: partial.author || '',
-    publisher: '',
+    editor: partial.editor || '',
+    publisher: partial.publisher || '',
+    edition: partial.edition || '',
+    volumeCount: partial.volumeCount || 1,
     publishedYear: 0,
     pageCount: 200,
     currentPage: 0,
-    isbn: '',
+    isbn: partial.isbn || '',
     description: partial.description || '',
     coverUrl: '',
     coverColor: '#1E4D3B',
@@ -39,7 +48,7 @@ function makeBook(partial) {
     classificationConfidence: 50,
     shelfId: partial.shelfId || '',
     locationNote: '',
-    positionInShelf: 1,
+    positionInShelf: partial.positionInShelf ?? 1,
     placementLocked: Boolean(partial.placementLocked),
     readingStatus: partial.readingStatus || 'want_to_read',
     rating: 0,
@@ -60,6 +69,107 @@ test('normalizeArabic removes tashkeel/tatweel and unifies Arabic letters', () =
   assert.equal(normalizeArabic('إلى مُستَقْبَلٍ آمنٍ'), 'الي مستقبل امن');
 });
 
+test('passes all four Sharia library offline benchmarks without AI', () => {
+  const shelves = makeShelves();
+
+  // 1) كشاف القناع عن الإقناع للبهوتي -> fiqh, 215, رف الفقه وأصوله والتزكية
+  const kashshaf = classifyBook({
+    title: 'كشاف القناع عن الإقناع',
+    author: 'منصور بن يونس البهوتي',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(kashshaf.categoryKey, 'fiqh');
+  assert.equal(kashshaf.deweyCode, '215');
+  assert.match(kashshaf.shelfName, /الفقه/);
+  assert.ok(kashshaf.confidence >= 90);
+
+  // 2) رياض الصالحين للنووي -> hadith, 213, رف التفسير والحديث والعقيدة
+  const riyad = classifyBook({
+    title: 'رياض الصالحين',
+    author: 'النووي',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(riyad.categoryKey, 'hadith');
+  assert.equal(riyad.deweyCode, '213');
+  assert.match(riyad.shelfName, /الحديث/);
+
+  // 3a) شرح ابن عقيل على ألفية ابن مالك (empty author) -> language, 415
+  const ibnAqilNoAuthor = classifyBook({
+    title: 'شرح ابن عقيل على ألفية ابن مالك',
+    author: '',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(ibnAqilNoAuthor.categoryKey, 'language');
+  assert.equal(ibnAqilNoAuthor.deweyCode, '415');
+  assert.match(ibnAqilNoAuthor.shelfName, /اللغة/);
+
+  // 3b) شرح ابن عقيل على ألفية ابن مالك (with author) -> language, 415
+  const ibnAqilWithAuthor = classifyBook({
+    title: 'شرح ابن عقيل على ألفية ابن مالك',
+    author: 'ابن عقيل',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(ibnAqilWithAuthor.categoryKey, 'language');
+  assert.equal(ibnAqilWithAuthor.deweyCode, '415');
+  assert.match(ibnAqilWithAuthor.shelfName, /اللغة/);
+
+  // 4) المغني لابن قدامة بديوي 215 صريحاً -> fiqh, 215, رف الفقه وأصوله والتزكية
+  const mughni = classifyBook({
+    title: 'المغني',
+    author: 'ابن قدامة',
+    deweyOverride: '215',
+    mode: 'dewey',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(mughni.categoryKey, 'fiqh');
+  assert.equal(mughni.deweyCode, '215');
+  assert.match(mughni.shelfName, /الفقه/);
+});
+
+test('Sharia detailed preset routes each Sharia discipline to its dedicated shelf', () => {
+  const shariaShelves = createShariaPresetShelves('test-user', NOW).map((s, idx) => ({
+    ...s,
+    id: `sharia-${s.categoryKey}-${idx + 1}`,
+  }));
+  assert.equal(shariaShelves.length, 7);
+
+  const tafsir = classifyBook({
+    title: 'تفسير القرآن العظيم',
+    author: 'مؤلف غير معروف',
+    mode: 'auto',
+    shelves: shariaShelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(tafsir.categoryKey, 'quran_tafsir');
+  assert.match(tafsir.shelfName, /التفسير/);
+
+  const fiqh = classifyBook({
+    title: 'المغني',
+    author: 'ابن قدامة',
+    mode: 'auto',
+    shelves: shariaShelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(fiqh.categoryKey, 'fiqh');
+  assert.match(fiqh.shelfName, /الفقه/);
+});
+
 test('classifies known Arabic and English authors accurately', () => {
   const shelves = makeShelves();
 
@@ -71,7 +181,7 @@ test('classifies known Arabic and English authors accurately', () => {
     books: [],
     rules: [],
   });
-  assert.equal(ibnTaymiyyah.categoryKey, 'islamic');
+  assert.equal(ibnTaymiyyah.categoryKey, 'aqeedah');
   assert.equal(ibnTaymiyyah.deweyCode, '214');
   assert.ok(ibnTaymiyyah.shelfId);
 
@@ -120,7 +230,7 @@ test('infers Arabic keywords and Dewey subcodes when author is unknown', () => {
     books: [],
     rules: [],
   });
-  assert.equal(tafsir.categoryKey, 'islamic');
+  assert.equal(tafsir.categoryKey, 'quran_tafsir');
   assert.equal(tafsir.deweyCode, '212');
 
   const hadith = classifyBook({
@@ -131,7 +241,7 @@ test('infers Arabic keywords and Dewey subcodes when author is unknown', () => {
     books: [],
     rules: [],
   });
-  assert.equal(hadith.categoryKey, 'islamic');
+  assert.equal(hadith.categoryKey, 'hadith');
   assert.equal(hadith.deweyCode, '213');
 
   const novel = classifyBook({
@@ -157,9 +267,36 @@ test('infers Arabic keywords and Dewey subcodes when author is unknown', () => {
   assert.equal(coding.deweyCode, '004');
 });
 
-test('respects custom PlacementRule priority across author, keyword, category, and dewey_prefix', () => {
+test('caps confidence <= 68% for a single keyword match and avoids substring false hits', () => {
   const shelves = makeShelves();
+
+  const singleHit = classifyBook({
+    title: 'يوميات مال عابر',
+    author: 'مؤلف غير معروف',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.equal(singleHit.categoryKey, 'social');
+  assert.ok(singleHit.confidence <= 68, `Expected <= 68%, got ${singleHit.confidence}%`);
+
+  const falseSubstring = classifyBook({
+    title: 'سيرة ابن مالك ومكانته',
+    author: 'باحث غير معروف',
+    mode: 'auto',
+    shelves,
+    books: [],
+    rules: [],
+  });
+  assert.notEqual(falseSubstring.categoryKey, 'social');
+});
+
+test('respects custom PlacementRule priority and classifies general/000 books', () => {
+  const shelves = makeShelves();
+  const fiqhShelf = shelves.find((s) => s.categoryKey === 'fiqh');
   const customShelf = shelves[shelves.length - 1];
+  assert.ok(fiqhShelf);
 
   const byAuthor = classifyBook({
     title: 'كتاب عشوائي',
@@ -173,12 +310,14 @@ test('respects custom PlacementRule priority across author, keyword, category, a
         ownerId: 'test-user',
         matchType: 'author',
         matchValue: 'أحمد السالم',
-        targetShelfId: customShelf.id,
+        targetShelfId: fiqhShelf.id,
         createdAt: NOW,
       },
     ],
   });
-  assert.equal(byAuthor.shelfId, customShelf.id);
+  assert.equal(byAuthor.shelfId, fiqhShelf.id);
+  assert.equal(byAuthor.categoryKey, 'fiqh');
+  assert.notEqual(byAuthor.deweyCode, '000');
   assert.equal(byAuthor.confidence, 98);
 
   const byKeyword = classifyBook({
@@ -259,34 +398,98 @@ test('explicit deweyOverride supersedes keyword classification', () => {
   assert.equal(result.confidence, 96);
 });
 
-test('detects full primary shelf and suggests an alternative shelf', () => {
+test('tracks capacity by volume count and automatically overflows to an alternative shelf', () => {
   const shelves = makeShelves({
-    technology: { capacity: 1 },
+    technology: { capacity: 5 },
   });
   const techShelf = shelves.find((s) => s.categoryKey === 'technology');
   assert.ok(techShelf);
 
   const existingBook = makeBook({
     id: 'existing-tech-1',
-    title: 'كتاب برمجة سابق',
+    title: 'موسوعة برمجة',
     shelfId: techShelf.id,
     categoryKey: 'technology',
     deweyCode: '004',
+    volumeCount: 2,
   });
 
+  assert.equal(getShelfUsedVolumes(techShelf.id, [existingBook]), 2);
+
+  // Incoming 6 volumes exceed remaining 3 volumes on a 5-volume shelf -> auto overflow
   const suggestion = classifyBook({
     title: 'برمجة النظم الحديثة',
     author: 'مؤلف تقني',
+    volumeCount: 6,
     mode: 'auto',
     shelves,
     books: [existingBook],
     rules: [],
   });
 
-  assert.equal(suggestion.shelfId, techShelf.id);
   assert.equal(suggestion.isShelfFull, true);
+  assert.equal(suggestion.overflowedFromShelfId, techShelf.id);
+  assert.notEqual(suggestion.shelfId, techShelf.id);
   assert.ok(suggestion.alternativeShelfId);
-  assert.notEqual(suggestion.alternativeShelfId, techShelf.id);
+});
+
+test('computes neighbor titles and non-duplicating positionInShelf after deletion', () => {
+  const shelves = makeShelves();
+  const fiqhShelf = shelves.find((s) => s.categoryKey === 'fiqh');
+  assert.ok(fiqhShelf);
+
+  // Suppose book #1 was deleted, leaving positions 2 and 5
+  const b1 = makeBook({
+    id: 'f1',
+    title: 'ألف',
+    shelfId: fiqhShelf.id,
+    categoryKey: 'fiqh',
+    deweyCode: '215',
+    positionInShelf: 2,
+  });
+  const b2 = makeBook({
+    id: 'f2',
+    title: 'ياء',
+    shelfId: fiqhShelf.id,
+    categoryKey: 'fiqh',
+    deweyCode: '216',
+    positionInShelf: 5,
+  });
+
+  const neighbors = getShelfNeighbors(fiqhShelf.id, '215.5', 'باء', [b1, b2]);
+  assert.equal(neighbors.prevBookTitle, 'ألف');
+  assert.equal(neighbors.nextBookTitle, 'ياء');
+  assert.equal(neighbors.nextPosition, 6);
+});
+
+test('detects duplicate books by ISBN or normalized title + author', () => {
+  const existing = [
+    makeBook({
+      id: 'd1',
+      title: 'كشاف القناع عن الإقناع',
+      author: 'منصور بن يونس البهوتي',
+      isbn: '978-977-00-0001-2',
+    }),
+  ];
+
+  const byIsbn = findDuplicateBooks(
+    { title: 'عنوان مختلف', author: 'مؤلف آخر', isbn: '9789770000012' },
+    existing
+  );
+  assert.equal(byIsbn.length, 1);
+
+  const byTitleAuthor = findDuplicateBooks(
+    { title: 'كشاف القناع عن الاقناع', author: 'البهوتي', isbn: '' },
+    existing
+  );
+  assert.equal(byTitleAuthor.length, 1);
+
+  const excluded = findDuplicateBooks(
+    { title: 'كشاف القناع عن الإقناع', author: 'البهوتي' },
+    existing,
+    'd1'
+  );
+  assert.equal(excluded.length, 0);
 });
 
 test('computeAutoReorganizePlan moves unlocked misplaced books and never moves locked or wishlist books', () => {

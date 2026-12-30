@@ -1036,6 +1036,9 @@ export const StorageSettingsView: React.FC<StorageSettingsViewProps> = ({
                   تصدير جدول (CSV)
                 </button>
               </div>
+              <p style={{ margin: '8px 0 0', fontSize: '0.76rem', color: 'var(--ink-secondary)', lineHeight: 1.6 }}>
+                ملف <strong>JSON</strong> هو الأرشيف الكامل والشامل (الأغلفة والاقتباسات وقواعد التسكين). يحفظ <strong>CSV</strong> بيانات الجدول كاملة (الرف، القسم، القفل، حالة القراءة، المحقق، الطبعة، المجلدات، والصفحات) للمراجعة أو إعادة الاستيراد.
+              </p>
             </div>
 
             <div>

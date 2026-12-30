@@ -13,6 +13,11 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '4mb' }));
 
 const VALID_CATEGORIES = new Set([
+  'quran_tafsir',
+  'hadith',
+  'aqeedah',
+  'fiqh',
+  'tazkiyah',
   'islamic',
   'history',
   'literature',
@@ -581,13 +586,17 @@ app.post('/api/books/analyze-cover', async (req, res) => {
 
   const prompt = [
     'أنت مفهرس كتب خبير باللغتين العربية والإنجليزية، ومتخصص في قراءة الأغلفة العربية الكلاسيكية والتراثية المزخرفة بالخطوط الذهبية وكذلك الحديثة.',
-    'افحص صورة غلاف الكتاب المرفقة واستخرج بياناته في كائن JSON فقط بدون أي نص إضافي.',
-    'انتبه للتمييز الصحيح بين العنوان الرئيسي والمؤلف والمحقق/المترجم ودار النشر.',
-    'اعتمد نظام ديوي العشري المعرّب (مثل 212 التفسير، 213 الحديث، 214 العقيدة، 215 الفقه، 217 التزكية، 218 السيرة، 410 اللغة العربية، 811 الشعر، 813 الرواية العربية، 158 تطوير الذات، 956 التاريخ الإسلامي، 004 البرمجة).',
-    'اختر categoryKey من هذه القائمة الحصرية فقط: islamic, history, literature, language, self_dev, philosophy, social, science, technology, arts, general.',
+    'افحص صورة غلاف الكتاب المرفقة بدقة واستخرج ما يظهر نصياً على الغلاف فقط في كائن JSON بدون أي نص إضافي.',
+    'قواعد صارمة لمنع الاختراع:',
+    '- لا تخترع أو تضف أي نبذة أو وصف من ذاكرتك؛ اجعل description "" إلا إذا كان على الغلاف نص تعريفي مطبوع فعلاً.',
+    '- أي معلومة غير ظاهرة بوضوح على الغلاف اتركها "" أو 0 (ولا تخمّن المحقق أو الطبعة أو السنة أو ISBN).',
+    '- ميّز بدقة بين title (العنوان) وauthor (المؤلف) وeditor (المحقق/المترجم/الشارح إن ظهر) وpublisher (دار النشر) وedition (الطبعة) وvolumeCount (عدد المجلدات المطبوع، أو 1 إن لم يُذكر).',
+    '- ضع تقييم ثقة مستقل لكل حقل في fieldConfidence من 0 إلى 100 (ضع 0 للحقل الفارغ).',
+    'اعتمد نظام ديوي العشري المعرّب (مثل 212 التفسير، 213 الحديث، 214 العقيدة، 215 الفقه، 216 أصول الفقه، 217 التزكية، 218 السيرة، 410 اللغة العربية، 415 النحو والصرف، 811 الشعر، 813 الرواية العربية، 158 تطوير الذات، 956 التاريخ الإسلامي، 004 البرمجة).',
+    'اختر categoryKey من هذه القائمة الحصرية فقط: quran_tafsir, hadith, aqeedah, fiqh, tazkiyah, islamic, history, literature, language, self_dev, philosophy, social, science, technology, arts, general.',
     'أعد JSON بهذه المفاتيح بالضبط:',
-    '{"title":"","author":"","publisher":"","publishedYear":0,"isbn":"","language":"ar","categoryKey":"general","deweyCode":"","description":"","tags":[],"confidence":90,"reason":""}',
-    'اجعل description و reason باللغة العربية الفصحى المختصرة. إذا لم تتوفر معلومة نصية في الغلاف ضع "" أو 0.',
+    '{"title":"","author":"","editor":"","publisher":"","edition":"","volumeCount":1,"publishedYear":0,"isbn":"","language":"ar","categoryKey":"general","deweyCode":"","description":"","tags":[],"confidence":0,"fieldConfidence":{"title":0,"author":0,"editor":0,"publisher":0,"edition":0,"isbn":0},"reason":""}',
+    'اجعل reason باللغة العربية الفصحى المختصرة ومبنية على ما يظهر على الغلاف فقط.',
   ].join('\n');
 
   const out = await runGeminiCascade(
@@ -618,10 +627,31 @@ app.post('/api/books/analyze-cover', async (req, res) => {
     const textPart = extractTextFromGeminiPayload(out.payload);
     const parsed = parseJsonFromGeminiText(textPart);
 
+    const clampConfidence = (v) =>
+      Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    const rawFieldConf =
+      parsed.fieldConfidence && typeof parsed.fieldConfidence === 'object'
+        ? parsed.fieldConfidence
+        : {};
+    const fieldConfidence = {
+      title: clampConfidence(rawFieldConf.title),
+      author: clampConfidence(rawFieldConf.author),
+      editor: clampConfidence(rawFieldConf.editor),
+      publisher: clampConfidence(rawFieldConf.publisher),
+      edition: clampConfidence(rawFieldConf.edition),
+      isbn: clampConfidence(rawFieldConf.isbn),
+    };
+    const rawVol = Number(parsed.volumeCount);
+    const volumeCount =
+      Number.isFinite(rawVol) && rawVol >= 1 ? Math.min(500, Math.round(rawVol)) : 1;
+
     const extracted = {
       title: String(parsed.title || '').trim().slice(0, 250),
       author: String(parsed.author || '').trim().slice(0, 200),
+      editor: String(parsed.editor || '').trim().slice(0, 200),
       publisher: String(parsed.publisher || '').trim().slice(0, 160),
+      edition: String(parsed.edition || '').trim().slice(0, 80),
+      volumeCount,
       publishedYear:
         Number(parsed.publishedYear) >= 500 && Number(parsed.publishedYear) <= 2100
           ? Math.round(Number(parsed.publishedYear))
@@ -636,7 +666,8 @@ app.post('/api/books/analyze-cover', async (req, res) => {
       tags: Array.isArray(parsed.tags)
         ? parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
         : [],
-      confidence: Math.max(0, Math.min(100, Math.round(Number(parsed.confidence) || 90))),
+      confidence: clampConfidence(parsed.confidence || 0),
+      fieldConfidence,
       reason: String(parsed.reason || 'تحليل ذكي لغلاف الكتاب').trim().slice(0, 260),
     };
 
@@ -659,7 +690,10 @@ app.post('/api/books/analyze-cover', async (req, res) => {
     const merged = {
       title: extracted.title || bestCatalog?.title || '',
       author: extracted.author || bestCatalog?.author || '',
+      editor: extracted.editor,
       publisher: extracted.publisher || bestCatalog?.publisher || '',
+      edition: extracted.edition,
+      volumeCount: extracted.volumeCount,
       publishedYear: extracted.publishedYear || bestCatalog?.publishedYear || 0,
       pageCount: bestCatalog?.pageCount || 0,
       isbn: extracted.isbn || bestCatalog?.isbn || '',
@@ -671,6 +705,7 @@ app.post('/api/books/analyze-cover', async (req, res) => {
       categoryKey: extracted.categoryKey,
       deweyCode: extracted.deweyCode,
       confidence: extracted.confidence,
+      fieldConfidence,
       reason: extracted.reason,
     };
 
@@ -680,6 +715,7 @@ app.post('/api/books/analyze-cover', async (req, res) => {
       modelUsed: out.model,
       extracted,
       merged,
+      fieldConfidence,
       catalogMatches,
     });
   } catch {
@@ -1008,6 +1044,19 @@ app.post('/api/personal-cloud/webdav', async (req, res) => {
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
+
+app.use(
+  '/ocr/worker',
+  express.static(path.join(__dirname, 'node_modules/tesseract.js/dist'), {
+    maxAge: '30d',
+  })
+);
+app.use(
+  '/ocr/core',
+  express.static(path.join(__dirname, 'node_modules/tesseract.js-core'), {
+    maxAge: '30d',
+  })
+);
 
 app.use(
   express.static(distDir, {

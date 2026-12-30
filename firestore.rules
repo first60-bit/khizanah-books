@@ -169,7 +169,7 @@ service cloud.firestore {
     }
 
     function isValidBook(data) {
-      let fields = [
+      let requiredFields = [
         'ownerId', 'title', 'author', 'publisher', 'publishedYear',
         'pageCount', 'currentPage', 'isbn', 'description', 'coverUrl',
         'coverColor', 'categoryKey', 'categoryLabel', 'deweyCode',
@@ -179,12 +179,25 @@ service cloud.firestore {
         'wishlistStore', 'wishlistPrice', 'wishlistUrl', 'notes',
         'createdAt', 'updatedAt'
       ];
-      return hasRequiredFields(data, fields) &&
-        hasOnlyAllowedFields(data, fields) &&
+      let allowedFields = [
+        'ownerId', 'title', 'author', 'editor', 'publisher', 'edition',
+        'volumeCount', 'publishedYear', 'pageCount', 'currentPage', 'isbn',
+        'description', 'coverUrl', 'coverColor', 'categoryKey', 'categoryLabel',
+        'deweyCode', 'classificationMode', 'classificationReason',
+        'classificationConfidence', 'shelfId', 'locationNote',
+        'positionInShelf', 'placementLocked', 'readingStatus', 'rating',
+        'tags', 'loanedTo', 'loanDate', 'wishlistStore', 'wishlistPrice',
+        'wishlistUrl', 'notes', 'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(data, requiredFields) &&
+        hasOnlyAllowedFields(data, allowedFields) &&
         isNonEmptyString(data.ownerId, 128) &&
         isNonEmptyString(data.title, 250) &&
         isBoundedString(data.author, 200) &&
+        (!('editor' in data) || isBoundedString(data.editor, 200)) &&
         isBoundedString(data.publisher, 160) &&
+        (!('edition' in data) || isBoundedString(data.edition, 80)) &&
+        (!('volumeCount' in data) || isNumberInRange(data.volumeCount, 1, 500)) &&
         isNumberInRange(data.publishedYear, 0, 2100) &&
         isNumberInRange(data.pageCount, 0, 50000) &&
         isNumberInRange(data.currentPage, 0, 50000) &&

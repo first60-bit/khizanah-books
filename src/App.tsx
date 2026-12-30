@@ -25,10 +25,16 @@ import { StorageSettingsView } from './components/StorageSettingsView';
 import {
   createArabicStarterShelves,
   createDeweyPresetShelves,
+  createShariaPresetShelves,
+  getCategoryMeta,
   PREVIEW_BOOKS,
   PREVIEW_SHELVES,
 } from './data/deweyCatalog';
-import { classifyBook, computeAutoReorganizePlan } from './engine/classifier';
+import {
+  classifyBook,
+  computeAutoReorganizePlan,
+  normalizeArabic,
+} from './engine/classifier';
 import {
   activeCloudProjectId,
   auth,
@@ -205,7 +211,10 @@ function sanitizeRestoredBook(
     ownerId,
     title,
     author: String(raw.author || '').slice(0, 200),
+    editor: String(raw.editor || '').slice(0, 200),
     publisher: String(raw.publisher || '').slice(0, 160),
+    edition: String(raw.edition || '').slice(0, 80),
+    volumeCount: clampNum(raw.volumeCount, 1, 500, 1),
     publishedYear: clampNum(raw.publishedYear, 0, 2100, 0),
     pageCount,
     currentPage,
@@ -1087,6 +1096,9 @@ export default function App() {
       const sanitizedPayload: Omit<Book, 'id'> = {
         ...bookData,
         ownerId,
+        editor: String(bookData.editor || '').slice(0, 200),
+        edition: String(bookData.edition || '').slice(0, 80),
+        volumeCount: clampNum(bookData.volumeCount, 1, 500, 1),
         coverColor: sanitizeHexColor(bookData.coverColor),
         coverUrl: sanitizeCoverUrl(bookData.coverUrl),
         wishlistUrl: sanitizeHttpUrl(bookData.wishlistUrl),
@@ -1133,6 +1145,9 @@ export default function App() {
     const sanitizedPayload: Omit<Book, 'id'> = {
       ...bookData,
       ownerId: uid,
+      editor: String(bookData.editor || '').slice(0, 200),
+      edition: String(bookData.edition || '').slice(0, 80),
+      volumeCount: clampNum(bookData.volumeCount, 1, 500, 1),
       coverColor: sanitizeHexColor(bookData.coverColor),
       coverUrl: sanitizeCoverUrl(bookData.coverUrl),
       wishlistUrl: sanitizeHttpUrl(bookData.wishlistUrl),
@@ -1189,7 +1204,10 @@ export default function App() {
       ownerId: isLocalMode ? 'local' : existing.ownerId,
       title: (patch.title ?? existing.title).slice(0, 250),
       author: (patch.author ?? existing.author).slice(0, 200),
+      editor: (patch.editor ?? existing.editor ?? '').slice(0, 200),
       publisher: (patch.publisher ?? existing.publisher).slice(0, 160),
+      edition: (patch.edition ?? existing.edition ?? '').slice(0, 80),
+      volumeCount: clampNum(patch.volumeCount ?? existing.volumeCount, 1, 500, 1),
       publishedYear: patch.publishedYear ?? existing.publishedYear,
       pageCount: safePageCount,
       currentPage: safeCurrentPage,
@@ -1242,10 +1260,12 @@ export default function App() {
 
   const handleMoveBook = async (book: Book, shelfId: string, lock: boolean) => {
     const target = shelves.find((s) => s.id === shelfId);
-    const nextPos = books.filter((b) => b.shelfId === shelfId && b.id !== book.id).length + 1;
+    const maxPos = books
+      .filter((b) => b.shelfId === shelfId && b.id !== book.id && b.readingStatus !== 'wishlist')
+      .reduce((max, b) => Math.max(max, Math.round(b.positionInShelf || 0)), 0);
     await handleUpdateBook(book.id, {
       shelfId,
-      positionInShelf: nextPos,
+      positionInShelf: maxPos + 1,
       placementLocked: lock,
       classificationReason: lock
         ? `تم التثبيت يدوياً في «${target?.name || 'رف آخر'}»`
@@ -1420,14 +1440,22 @@ export default function App() {
     }
   };
 
-  const handleApplyPreset = async (preset: 'arabic' | 'dewey') => {
+  const handleApplyPreset = async (preset: 'arabic' | 'sharia' | 'dewey') => {
     const now = Date.now();
     const offset = shelves.length;
+    const toastMsg =
+      preset === 'dewey'
+        ? 'تمت إضافة رفوف تصنيف ديوي (000–900)'
+        : preset === 'sharia'
+        ? 'تمت إضافة رفوف قالب المكتبة الشرعية المفصّل'
+        : 'تمت إضافة رفوف قالب المكتبة العربية';
 
     if (isLocalMode) {
       const rawList =
         preset === 'dewey'
           ? createDeweyPresetShelves('local', now)
+          : preset === 'sharia'
+          ? createShariaPresetShelves('local', now)
           : createArabicStarterShelves('local', now);
       const added: Shelf[] = rawList.map((s, idx) => ({
         id: generateLocalId('shelf'),
@@ -1435,11 +1463,7 @@ export default function App() {
         sortOrder: offset + idx + 1,
       }));
       await persistLocal({ shelves: [...shelves, ...added] });
-      showToast(
-        preset === 'dewey'
-          ? 'تمت إضافة رفوف تصنيف ديوي (000–900)'
-          : 'تمت إضافة رفوف قالب المكتبة العربية'
-      );
+      showToast(toastMsg);
       return;
     }
 
@@ -1449,6 +1473,8 @@ export default function App() {
     const list =
       preset === 'dewey'
         ? createDeweyPresetShelves(currentUser.uid, now)
+        : preset === 'sharia'
+        ? createShariaPresetShelves(currentUser.uid, now)
         : createArabicStarterShelves(currentUser.uid, now);
 
     try {
@@ -1461,11 +1487,7 @@ export default function App() {
       });
       await batch.commit();
       setMutationVersion((v) => v + 1);
-      showToast(
-        preset === 'dewey'
-          ? 'تمت إضافة رفوف تصنيف ديوي (000–900)'
-          : 'تمت إضافة رفوف قالب المكتبة العربية'
-      );
+      showToast(toastMsg);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'shelves');
     }
@@ -1627,6 +1649,126 @@ export default function App() {
       const now = Date.now();
       const batchItems = parsed.books.slice(0, 150);
 
+      const findShelfByName = (list: Shelf[], rawName?: string, rawCabinet?: string): Shelf | null => {
+        const targetName = normalizeArabic(rawName || '');
+        if (!targetName) return null;
+        const targetCab = normalizeArabic(rawCabinet || '');
+        if (targetCab) {
+          const exactBoth = list.find(
+            (s) =>
+              normalizeArabic(s.name) === targetName &&
+              normalizeArabic(s.cabinetName || '') === targetCab
+          );
+          if (exactBoth) return exactBoth;
+        }
+        return list.find((s) => normalizeArabic(s.name) === targetName) || null;
+      };
+
+      const buildImportedBookFields = (
+        raw: (typeof batchItems)[number],
+        ownerId: string,
+        workingShelves: Shelf[],
+        existingPool: Book[],
+        overrideShelfId: string
+      ): Omit<Book, 'id'> | null => {
+        const title = String(raw.title || '').trim().slice(0, 250);
+        if (!title) return null;
+        const author = String(raw.author || '').trim().slice(0, 200);
+        const editor = String(raw.editor || '').trim().slice(0, 200);
+        const edition = String(raw.edition || '').trim().slice(0, 80);
+        const volumeCount = clampNum(raw.volumeCount, 1, 500, 1);
+        const explicitCategoryKey = String(raw.categoryKey || '').trim().slice(0, 60);
+        const explicitDewey = String(raw.deweyCode || '').trim().slice(0, 20);
+        const hasValidExplicitCat =
+          explicitCategoryKey && explicitCategoryKey !== 'general';
+        const pageCount = clampNum(raw.pageCount, 0, 50000, 0);
+        const rawCur = clampNum(raw.currentPage, 0, 50000, 0);
+        const currentPage = pageCount > 0 ? Math.min(pageCount, rawCur) : rawCur;
+        const readingStatus: ReadingStatus = VALID_READING_STATUS.has(
+          raw.readingStatus as ReadingStatus
+        )
+          ? (raw.readingStatus as ReadingStatus)
+          : 'want_to_read';
+        const placementLocked = Boolean(raw.placementLocked);
+
+        const suggestion = classifyBook({
+          title,
+          author,
+          description: String(raw.description || ''),
+          tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 15) : [],
+          volumeCount,
+          deweyOverride: explicitDewey && explicitDewey !== '000' ? explicitDewey : undefined,
+          mode:
+            explicitDewey && explicitDewey !== '000'
+              ? 'dewey'
+              : settings.defaultClassificationMode === 'manual'
+              ? 'auto'
+              : settings.defaultClassificationMode,
+          shelves: workingShelves,
+          books: existingPool,
+          rules,
+        });
+
+        const finalCatKey = hasValidExplicitCat ? explicitCategoryKey : suggestion.categoryKey;
+        const catMeta = getCategoryMeta(finalCatKey);
+        const finalShelfId =
+          readingStatus === 'wishlist'
+            ? ''
+            : overrideShelfId || suggestion.shelfId;
+        const maxPos = finalShelfId
+          ? existingPool
+              .filter((b) => b.shelfId === finalShelfId && b.readingStatus !== 'wishlist')
+              .reduce((max, b) => Math.max(max, Math.round(b.positionInShelf || 0)), 0)
+          : 0;
+
+        return {
+          ownerId,
+          title,
+          author,
+          editor,
+          publisher: String(raw.publisher || '').slice(0, 160),
+          edition,
+          volumeCount,
+          publishedYear: clampNum(raw.publishedYear, 0, 2100, 0),
+          pageCount,
+          currentPage,
+          isbn: String(raw.isbn || '').slice(0, 32),
+          description: String(raw.description || '').slice(0, 3000),
+          coverUrl: sanitizeCoverUrl(String(raw.coverUrl || '')),
+          coverColor: sanitizeHexColor(String(raw.coverColor || pickCoverColor(title))),
+          categoryKey: finalCatKey,
+          categoryLabel: String(raw.categoryLabel || '').slice(0, 100) || catMeta.label,
+          deweyCode: explicitDewey || suggestion.deweyCode,
+          classificationMode:
+            placementLocked
+              ? 'manual'
+              : explicitDewey && explicitDewey !== '000'
+              ? 'dewey'
+              : 'auto',
+          classificationReason: placementLocked
+            ? `استيراد مع تثبيت يدوي في «${workingShelves.find((s) => s.id === finalShelfId)?.name || 'رف مستورد'}»`
+            : suggestion.reason.slice(0, 280),
+          classificationConfidence: placementLocked ? 100 : suggestion.confidence,
+          shelfId: finalShelfId,
+          locationNote: String(raw.locationNote || '').slice(0, 200),
+          positionInShelf: readingStatus === 'wishlist' ? 0 : maxPos + 1,
+          placementLocked,
+          readingStatus,
+          rating: clampNum(raw.rating, 0, 5, 0),
+          tags: Array.isArray(raw.tags)
+            ? raw.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+            : [],
+          loanedTo: String(raw.loanedTo || '').slice(0, 120),
+          loanDate: String(raw.loanDate || '').slice(0, 32),
+          wishlistStore: String(raw.wishlistStore || '').slice(0, 120),
+          wishlistPrice: clampNum(raw.wishlistPrice, 0, 1000000, 0),
+          wishlistUrl: sanitizeHttpUrl(String(raw.wishlistUrl || '')),
+          notes: String(raw.notes || '').slice(0, 2000),
+          createdAt: now,
+          updatedAt: now,
+        };
+      };
+
       if (isLocalMode) {
         let workingShelves = [...shelves];
         if (workingShelves.length === 0) {
@@ -1635,62 +1777,52 @@ export default function App() {
             ...s,
           }));
         }
+
         const addedBooks: Book[] = [];
         for (const raw of batchItems) {
-          const title = String(raw.title || '').trim().slice(0, 250);
-          if (!title) continue;
-          const author = String(raw.author || '').trim().slice(0, 200);
-          const suggestion = classifyBook({
-            title,
-            author,
-            description: String(raw.description || ''),
-            deweyOverride: raw.deweyCode ? String(raw.deweyCode) : undefined,
-            mode: settings.defaultClassificationMode === 'manual' ? 'auto' : settings.defaultClassificationMode,
-            shelves: workingShelves,
-            books: [...addedBooks, ...books],
-            rules,
-          });
-          addedBooks.push({
-            id: generateLocalId('book'),
-            ownerId: 'local',
-            title,
-            author,
-            publisher: String(raw.publisher || '').slice(0, 160),
-            publishedYear: clampNum(raw.publishedYear, 0, 2100, 0),
-            pageCount: clampNum(raw.pageCount, 0, 50000, 0),
-            currentPage: 0,
-            isbn: String(raw.isbn || '').slice(0, 32),
-            description: String(raw.description || '').slice(0, 3000),
-            coverUrl: sanitizeCoverUrl(String(raw.coverUrl || '')),
-            coverColor: pickCoverColor(title),
-            categoryKey: suggestion.categoryKey,
-            categoryLabel: suggestion.categoryLabel,
-            deweyCode: suggestion.deweyCode,
-            classificationMode: 'auto',
-            classificationReason: suggestion.reason.slice(0, 280),
-            classificationConfidence: suggestion.confidence,
-            shelfId: suggestion.shelfId,
-            locationNote: String(raw.locationNote || '').slice(0, 200),
-            positionInShelf: suggestion.positionInShelf,
-            placementLocked: false,
-            readingStatus: 'want_to_read',
-            rating: 0,
-            tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 15) : [],
-            loanedTo: '',
-            loanDate: '',
-            wishlistStore: '',
-            wishlistPrice: 0,
-            wishlistUrl: '',
-            notes: '',
-            createdAt: now,
-            updatedAt: now,
-          });
+          let matchedShelf = findShelfByName(workingShelves, raw.shelfName, raw.cabinetName);
+          if (!matchedShelf && raw.shelfName?.trim()) {
+            const catKey =
+              raw.categoryKey && raw.categoryKey !== 'general' ? raw.categoryKey : 'general';
+            const catMeta = getCategoryMeta(catKey);
+            const createdShelf: Shelf = {
+              id: generateLocalId('shelf'),
+              ownerId: 'local',
+              name: raw.shelfName.trim().slice(0, 120),
+              shelfType: 'physical',
+              room: 'المكتبة',
+              cabinetName: (raw.cabinetName || 'الخزانة المستوردة').trim().slice(0, 80),
+              shelfNumber: workingShelves.length + 1,
+              categoryKey: catKey,
+              deweyStart: catMeta.deweyRange[0],
+              deweyEnd: catMeta.deweyRange[1],
+              capacity: 30,
+              color: catMeta.color,
+              keywords: [],
+              sortOrder: workingShelves.length + 1,
+              createdAt: now,
+              updatedAt: now,
+            };
+            workingShelves = [...workingShelves, createdShelf];
+            matchedShelf = createdShelf;
+          }
+
+          const built = buildImportedBookFields(
+            raw,
+            'local',
+            workingShelves,
+            [...addedBooks, ...books],
+            matchedShelf?.id || ''
+          );
+          if (!built) continue;
+          addedBooks.push({ id: generateLocalId('book'), ...built });
         }
+
         await persistLocal({
           shelves: workingShelves,
           books: [...addedBooks, ...books],
         });
-        showToast(`تم استيراد وتصنيف ${addedBooks.length} كتاب آلياً`);
+        showToast(`تم استيراد ${addedBooks.length} كتاب مع حفظ بياناتها وتصنيفها`);
         return;
       }
 
@@ -1698,80 +1830,77 @@ export default function App() {
       if (!currentUser || !db) return;
       const uid = currentUser.uid;
       let workingShelves = [...shelves];
+      const newShelfWrites: Array<{ id: string; data: Omit<Shelf, 'id'> }> = [];
 
       if (workingShelves.length === 0) {
-        const shelfBatch = writeBatch(db);
         const created: Shelf[] = [];
         for (const s of createArabicStarterShelves(uid, now)) {
           const ref = doc(collection(db, 'shelves'));
-          shelfBatch.set(ref, s);
+          newShelfWrites.push({ id: ref.id, data: s });
           created.push({ ...s, id: ref.id });
         }
-        await shelfBatch.commit();
         workingShelves = created;
       }
 
-      const bookBatch = writeBatch(db);
+      const builtBooks: Array<Omit<Book, 'id'>> = [];
+      const tempPool: Book[] = [...books];
       for (const raw of batchItems) {
-        const title = String(raw.title || '').trim().slice(0, 250);
-        if (!title) continue;
-        const author = String(raw.author || '').trim().slice(0, 200);
-        const suggestion = classifyBook({
-          title,
-          author,
-          description: String(raw.description || ''),
-          deweyOverride: raw.deweyCode ? String(raw.deweyCode) : undefined,
-          mode: settings.defaultClassificationMode === 'manual' ? 'auto' : settings.defaultClassificationMode,
-          shelves: workingShelves,
-          books,
-          rules,
-        });
-        const newBook: Omit<Book, 'id'> = {
-          ownerId: uid,
-          title,
-          author,
-          publisher: String(raw.publisher || '').slice(0, 160),
-          publishedYear:
-            Number(raw.publishedYear) > 0
-              ? Math.min(2100, Math.round(Number(raw.publishedYear)))
-              : 0,
-          pageCount:
-            Number(raw.pageCount) > 0
-              ? Math.min(50000, Math.round(Number(raw.pageCount)))
-              : 0,
-          currentPage: 0,
-          isbn: String(raw.isbn || '').slice(0, 32),
-          description: String(raw.description || '').slice(0, 3000),
-          coverUrl: sanitizeCoverUrl(String(raw.coverUrl || '')),
-          coverColor: pickCoverColor(title),
-          categoryKey: suggestion.categoryKey,
-          categoryLabel: suggestion.categoryLabel,
-          deweyCode: suggestion.deweyCode,
-          classificationMode: 'auto',
-          classificationReason: suggestion.reason.slice(0, 280),
-          classificationConfidence: suggestion.confidence,
-          shelfId: suggestion.shelfId,
-          locationNote: String(raw.locationNote || '').slice(0, 200),
-          positionInShelf: suggestion.positionInShelf,
-          placementLocked: false,
-          readingStatus: 'want_to_read',
-          rating: 0,
-          tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 15) : [],
-          loanedTo: '',
-          loanDate: '',
-          wishlistStore: '',
-          wishlistPrice: 0,
-          wishlistUrl: '',
-          notes: '',
-          createdAt: now,
-          updatedAt: now,
-        };
-        bookBatch.set(doc(collection(db, 'books')), newBook);
+        let matchedShelf = findShelfByName(workingShelves, raw.shelfName, raw.cabinetName);
+        if (!matchedShelf && raw.shelfName?.trim()) {
+          const catKey =
+            raw.categoryKey && raw.categoryKey !== 'general' ? raw.categoryKey : 'general';
+          const catMeta = getCategoryMeta(catKey);
+          const ref = doc(collection(db, 'shelves'));
+          const data: Omit<Shelf, 'id'> = {
+            ownerId: uid,
+            name: raw.shelfName.trim().slice(0, 120),
+            shelfType: 'physical',
+            room: 'المكتبة',
+            cabinetName: (raw.cabinetName || 'الخزانة المستوردة').trim().slice(0, 80),
+            shelfNumber: workingShelves.length + 1,
+            categoryKey: catKey,
+            deweyStart: catMeta.deweyRange[0],
+            deweyEnd: catMeta.deweyRange[1],
+            capacity: 30,
+            color: catMeta.color,
+            keywords: [],
+            sortOrder: workingShelves.length + 1,
+            createdAt: now,
+            updatedAt: now,
+          };
+          newShelfWrites.push({ id: ref.id, data });
+          matchedShelf = { id: ref.id, ...data };
+          workingShelves = [...workingShelves, matchedShelf];
+        }
+
+        const built = buildImportedBookFields(
+          raw,
+          uid,
+          workingShelves,
+          tempPool,
+          matchedShelf?.id || ''
+        );
+        if (!built) continue;
+        builtBooks.push(built);
+        tempPool.push({ id: `tmp-${builtBooks.length}`, ...built });
       }
 
+      // Commit shelves first so Firestore ownsShelf() passes for imported books
+      if (newShelfWrites.length > 0) {
+        const shelfBatch = writeBatch(db);
+        for (const sw of newShelfWrites) {
+          shelfBatch.set(doc(db, 'shelves', sw.id), sw.data);
+        }
+        await shelfBatch.commit();
+      }
+
+      const bookBatch = writeBatch(db);
+      for (const b of builtBooks) {
+        bookBatch.set(doc(collection(db, 'books')), b);
+      }
       await bookBatch.commit();
       setMutationVersion((v) => v + 1);
-      showToast(`تم استيراد وتصنيف ${batchItems.length} كتاب آلياً`);
+      showToast(`تم استيراد ${builtBooks.length} كتاب مع حفظ بياناتها وتصنيفها`);
     } catch {
       showToast('تعذّر قراءة الملف، تأكد من صيغة JSON أو CSV');
     }
@@ -1947,6 +2076,7 @@ export default function App() {
 
       <BookDetailDrawer
         book={selectedBook}
+        books={displayBooks}
         shelves={displayShelves}
         quotes={quotes}
         onClose={() => setSelectedBookId(null)}

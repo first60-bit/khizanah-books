@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { READING_STATUS_LABELS } from '../data/deweyCatalog';
-import { normalizeArabic } from '../engine/classifier';
+import { getShelfUsedVolumes, normalizeArabic } from '../engine/classifier';
 import type {
   Book,
   LibraryFilter,
@@ -86,7 +86,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       if (!q) return true;
       const shelf = shelfMap.get(book.shelfId);
       const haystack = normalizeArabic(
-        `${book.title} ${book.author} ${book.categoryLabel} ${book.deweyCode} ${book.isbn} ${book.tags.join(' ')} ${shelf?.name || ''} ${shelf?.cabinetName || ''} ${book.locationNote}`
+        `${book.title} ${book.author} ${book.editor || ''} ${book.edition || ''} ${book.categoryLabel} ${book.deweyCode} ${book.isbn} ${book.tags.join(' ')} ${shelf?.name || ''} ${shelf?.cabinetName || ''} ${book.locationNote}`
       );
       return haystack.includes(q);
     });
@@ -343,6 +343,9 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                       {renderShelfAddress(book)}
                     </span>
                     <span className="pill mono">ديوي {book.deweyCode || '000'}</span>
+                    {(book.volumeCount || 1) > 1 && (
+                      <span className="pill">{book.volumeCount} مجلد</span>
+                    )}
                     {book.placementLocked ? (
                       <span className="pill locked">
                         <Lock size={11} />
@@ -393,11 +396,12 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 {shelvesToRender.map((shelf) => {
                   const shelfBooks = booksByShelf.map.get(shelf.id) || [];
                   const totalOnShelf = ownedBooks.filter((b) => b.shelfId === shelf.id).length;
+                  const usedVolumes = getShelfUsedVolumes(shelf.id, ownedBooks);
                   const fillPct = Math.min(
                     100,
-                    Math.round((totalOnShelf / Math.max(1, shelf.capacity)) * 100)
+                    Math.round((usedVolumes / Math.max(1, shelf.capacity)) * 100)
                   );
-                  const isFull = totalOnShelf >= shelf.capacity;
+                  const isFull = usedVolumes >= shelf.capacity;
 
                   return (
                     <div className="shelf-unit" key={shelf.id}>
@@ -419,7 +423,9 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
 
                         <div className="shelf-capacity">
                           <span>
-                            {totalOnShelf} / {shelf.capacity}
+                            {totalOnShelf !== usedVolumes
+                              ? `${totalOnShelf} كتاب • ${usedVolumes}/${shelf.capacity} مجلد`
+                              : `${usedVolumes} / ${shelf.capacity} مجلد`}
                           </span>
                           <div className="capacity-bar">
                             <div
@@ -510,7 +516,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                                     </div>
                                   )}
                                 </div>
-                                <div className="book-caption">{book.title}</div>
+                                <div className="book-caption">
+                                  {book.title}
+                                  {(book.volumeCount || 1) > 1 ? ` (${book.volumeCount} مج)` : ''}
+                                </div>
                               </button>
                             );
                           })

@@ -17,6 +17,11 @@ const GEMINI_VISION_MODELS = [
 ];
 
 const VALID_CATEGORIES = new Set([
+  'quran_tafsir',
+  'hadith',
+  'aqeedah',
+  'fiqh',
+  'tazkiyah',
   'islamic',
   'history',
   'literature',
@@ -32,14 +37,27 @@ const VALID_CATEGORIES = new Set([
 
 const COVER_ANALYSIS_PROMPT = [
   'أنت مفهرس كتب خبير باللغتين العربية والإنجليزية، ومتخصص في قراءة الأغلفة العربية الكلاسيكية والتراثية المزخرفة بالخطوط الذهبية (الثلث والنسخ والديواني) وكذلك الأغلفة الحديثة.',
-  'افحص صورة غلاف الكتاب المرفقة بدقة واستخرج بياناته في كائن JSON فقط بدون أي نص أو شرح خارجه.',
-  'انتبه للتمييز الصحيح بين: عنوان الكتاب الرئيسي، واسم المؤلف، والمحقق/المترجم (لا تخلط بينه وبين المؤلف)، واسم دار النشر (عادة في الأسفل).',
-  'اعتمد تصنيف ديوي العشري المعرّب (مثل: 212 التفسير، 213 الحديث، 214 العقيدة، 215 الفقه، 216 أصول الفقه، 217 التزكية والرقائق، 218 السيرة النبوية، 410 اللغة العربية، 413 المعاجم، 811 الشعر، 813 الرواية العربية، 158 تطوير الذات، 956 التاريخ الإسلامي، 004 البرمجة).',
-  'اختر categoryKey حصرياً من: islamic, history, literature, language, self_dev, philosophy, social, science, technology, arts, general.',
+  'افحص صورة غلاف الكتاب المرفقة بدقة واستخرج ما يظهر نصياً على الغلاف فقط في كائن JSON بدون أي نص أو شرح خارجه.',
+  'قواعد صارمة لمنع الاختراع:',
+  '- لا تخترع أو تضف أي نبذة أو وصف من ذاكرتك؛ اجعل description "" إلا إذا كان على الغلاف نص تعريفي مطبوع فعلاً فتنقله كما هو.',
+  '- أي معلومة غير ظاهرة بوضوح على الغلاف اتركها "" أو 0 (ولا تخمّن المحقق أو الطبعة أو السنة أو ISBN).',
+  '- ميّز بدقة بين: title (العنوان)، author (المؤلف)، editor (المحقق أو المترجم أو الشارح إن ظهر)، publisher (دار النشر)، edition (الطبعة إن ظهرت)، volumeCount (عدد المجلدات المطبوع، أو 1 إذا لم يُذكر).',
+  '- ضع تقييم ثقة مستقل لكل حقل في fieldConfidence من 0 إلى 100 (ضع 0 للحقل الفارغ).',
+  'اعتمد تصنيف ديوي العشري المعرّب (مثل: 212 التفسير، 213 الحديث، 214 العقيدة، 215 الفقه، 216 أصول الفقه، 217 التزكية والرقائق، 218 السيرة النبوية، 410 اللغة العربية، 415 النحو والصرف، 811 الشعر، 813 الرواية العربية، 158 تطوير الذات، 956 التاريخ الإسلامي، 004 البرمجة).',
+  'اختر categoryKey حصرياً من: quran_tafsir, hadith, aqeedah, fiqh, tazkiyah, islamic, history, literature, language, self_dev, philosophy, social, science, technology, arts, general.',
   'أعد كائن JSON بهذه المفاتيح بالضبط:',
-  '{"title":"","author":"","publisher":"","publishedYear":0,"isbn":"","language":"ar","categoryKey":"general","deweyCode":"","description":"","tags":[],"confidence":90,"reason":""}',
-  'اجعل description و reason باللغة العربية الفصحى المختصرة. إذا كان الكتاب تراثياً أو معروفاً يمكنك إضافة نبذة موجزة ودقيقة عنه بناءً على العنوان والمؤلف الظاهرين على الغلاف. إن لم تتوفر معلومة نصية ضع "" أو 0.',
+  '{"title":"","author":"","editor":"","publisher":"","edition":"","volumeCount":1,"publishedYear":0,"isbn":"","language":"ar","categoryKey":"general","deweyCode":"","description":"","tags":[],"confidence":0,"fieldConfidence":{"title":0,"author":0,"editor":0,"publisher":0,"edition":0,"isbn":0},"reason":""}',
+  'اجعل reason باللغة العربية الفصحى المختصرة، ومبنية على ما قرأته على الغلاف فقط.',
 ].join('\n');
+
+export interface FieldConfidenceMap {
+  title?: number;
+  author?: number;
+  editor?: number;
+  publisher?: number;
+  edition?: number;
+  isbn?: number;
+}
 
 export interface AiClassificationHint {
   categoryKey?: string;
@@ -51,7 +69,10 @@ export interface AiClassificationHint {
 export interface CoverScanMergedData {
   title: string;
   author: string;
+  editor?: string;
   publisher: string;
+  edition?: string;
+  volumeCount?: number;
   publishedYear: number;
   pageCount: number;
   isbn: string;
@@ -74,6 +95,7 @@ export interface CoverScanResult {
   capturedThumbUrl: string;
   officialCoverUrl: string;
   aiHint?: AiClassificationHint;
+  fieldConfidence?: FieldConfidenceMap;
   rawOcrText?: string;
   fallbackNotice?: string;
 }
@@ -635,13 +657,18 @@ export async function scanCoverOnDeviceAndCatalog(
   onProgress('الطبقة 1: قراءة الغلاف محلياً على جهازك (دون إرسال الصورة)...', 20);
 
   const { createWorker } = await import('tesseract.js');
+  const origin = window.location.origin;
   const worker = await createWorker('ara+eng', 1, {
+    workerPath: `${origin}/ocr/worker/worker.min.js`,
+    corePath: `${origin}/ocr/core`,
+    langPath: `${origin}/tessdata`,
+    workerBlobURL: false,
     logger: (m: { status?: string; progress?: number }) => {
       if (m.status === 'recognizing text') {
         const pct = Math.min(72, 32 + Math.round((m.progress || 0) * 40));
         onProgress('الطبقة 1: استخراج النص على الجهاز...', pct);
       } else if (m.status === 'loading language traineddata') {
-        onProgress('تحميل قاموس القراءة العربية والإنجليزية محلياً (لأول مرة فقط)...', 26);
+        onProgress('تحميل قاموس القراءة العربية والإنجليزية المدمج محلياً...', 26);
       }
     },
   });
@@ -777,7 +804,12 @@ export async function askAiToReadCover(
 
     const extractedTitle = String(parsed.title || '').trim().slice(0, 250);
     const extractedAuthor = String(parsed.author || '').trim().slice(0, 200);
+    const extractedEditor = String(parsed.editor || '').trim().slice(0, 200);
     const extractedPublisher = String(parsed.publisher || '').trim().slice(0, 160);
+    const extractedEdition = String(parsed.edition || '').trim().slice(0, 80);
+    const rawVol = Number(parsed.volumeCount);
+    const extractedVolumes =
+      Number.isFinite(rawVol) && rawVol >= 1 ? Math.min(500, Math.round(rawVol)) : 1;
     const extractedYearRaw = Number(parsed.publishedYear);
     const extractedYear =
       extractedYearRaw >= 500 && extractedYearRaw <= 2100 ? Math.round(extractedYearRaw) : 0;
@@ -791,10 +823,21 @@ export async function askAiToReadCover(
     const extractedTags = Array.isArray(parsed.tags)
       ? parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
       : [];
-    const extractedConfidence = Math.max(
-      0,
-      Math.min(100, Math.round(Number(parsed.confidence) || 90))
-    );
+    const clampConf = (v: unknown) =>
+      Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    const extractedConfidence = clampConf(parsed.confidence || 0);
+    const rawFc =
+      parsed.fieldConfidence && typeof parsed.fieldConfidence === 'object'
+        ? (parsed.fieldConfidence as Record<string, unknown>)
+        : {};
+    const fieldConfidence: FieldConfidenceMap = {
+      title: clampConf(rawFc.title),
+      author: clampConf(rawFc.author),
+      editor: clampConf(rawFc.editor),
+      publisher: clampConf(rawFc.publisher),
+      edition: clampConf(rawFc.edition),
+      isbn: clampConf(rawFc.isbn),
+    };
     const extractedReason = String(parsed.reason || 'تحليل ذكي لغلاف الكتاب').trim().slice(0, 260);
 
     onProgress('مقابلة نتيجة الذكاء مع Google Books و Open Library...', 82);
@@ -819,7 +862,10 @@ export async function askAiToReadCover(
       merged: {
         title: extractedTitle || bestCatalog?.title || '',
         author: extractedAuthor || bestCatalog?.author || '',
+        editor: extractedEditor,
         publisher: extractedPublisher || bestCatalog?.publisher || '',
+        edition: extractedEdition,
+        volumeCount: extractedVolumes,
         publishedYear: extractedYear || bestCatalog?.publishedYear || 0,
         pageCount: bestCatalog?.pageCount || 0,
         isbn: extractedIsbn || bestCatalog?.isbn || '',
@@ -838,6 +884,7 @@ export async function askAiToReadCover(
         confidence: extractedConfidence,
         reason: extractedReason,
       },
+      fieldConfidence,
     };
   }
 
@@ -866,6 +913,21 @@ export async function askAiToReadCover(
       const catalogMerged = Boolean(
         bestCatalog?.source === 'merged' || (bestCatalog?.sources && bestCatalog.sources.length > 1)
       );
+      const clampConf = (v: unknown) =>
+        Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+      const rawFc =
+        (data.fieldConfidence || merged.fieldConfidence) &&
+        typeof (data.fieldConfidence || merged.fieldConfidence) === 'object'
+          ? ((data.fieldConfidence || merged.fieldConfidence) as Record<string, unknown>)
+          : {};
+      const fieldConfidence: FieldConfidenceMap = {
+        title: clampConf(rawFc.title),
+        author: clampConf(rawFc.author),
+        editor: clampConf(rawFc.editor),
+        publisher: clampConf(rawFc.publisher),
+        edition: clampConf(rawFc.edition),
+        isbn: clampConf(rawFc.isbn),
+      };
       onProgress('تمت القراءة والمطابقة بنجاح!', 100);
       return {
         engine: 'gemini',
@@ -877,7 +939,10 @@ export async function askAiToReadCover(
         merged: {
           title: String(merged.title || '').trim(),
           author: String(merged.author || '').trim(),
+          editor: String(merged.editor || '').trim(),
           publisher: String(merged.publisher || '').trim(),
+          edition: String(merged.edition || '').trim(),
+          volumeCount: Math.max(1, Math.min(500, Math.round(Number(merged.volumeCount) || 1))),
           publishedYear: Number(merged.publishedYear) || 0,
           pageCount: Number(merged.pageCount) || 0,
           isbn: String(merged.isbn || '').trim(),
@@ -893,9 +958,10 @@ export async function askAiToReadCover(
         aiHint: {
           categoryKey: String(merged.categoryKey || ''),
           deweyCode: String(merged.deweyCode || ''),
-          confidence: Number(merged.confidence) || 90,
+          confidence: Number(merged.confidence) || 0,
           reason: String(merged.reason || 'تحليل ذكي لغلاف الكتاب'),
         },
+        fieldConfidence,
       };
     }
     throw new Error(String(data?.error || direct.errorMessage || 'تعذّر تحليل الغلاف بالذكاء حالياً.'));

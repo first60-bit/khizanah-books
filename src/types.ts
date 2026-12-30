@@ -47,6 +47,9 @@ export interface Book {
   ownerId: string;
   title: string;
   author: string;
+  editor?: string;
+  edition?: string;
+  volumeCount?: number;
   publisher: string;
   publishedYear: number;
   pageCount: number;
@@ -128,6 +131,10 @@ export interface ClassificationSuggestion {
   isShelfFull: boolean;
   alternativeShelfId: string;
   alternativeShelfName: string;
+  overflowedFromShelfId?: string;
+  overflowedFromShelfName?: string;
+  prevBookTitle?: string;
+  nextBookTitle?: string;
 }
 
 export interface ReorgMove {

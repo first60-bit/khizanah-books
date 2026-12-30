@@ -12,10 +12,12 @@ import {
   X,
 } from 'lucide-react';
 import { READING_STATUS_LABELS } from '../data/deweyCatalog';
+import { getShelfNeighbors } from '../engine/classifier';
 import type { Book, Quote, ReadingStatus, Shelf } from '../types';
 
 interface BookDetailDrawerProps {
   book: Book | null;
+  books?: Book[];
   shelves: Shelf[];
   quotes: Quote[];
   onClose: () => void;
@@ -29,6 +31,7 @@ interface BookDetailDrawerProps {
 
 export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   book,
+  books = [],
   shelves,
   quotes,
   onClose,
@@ -49,6 +52,9 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   if (!book) return null;
 
   const shelf = shelves.find((s) => s.id === book.shelfId);
+  const neighbors = book.shelfId
+    ? getShelfNeighbors(book.shelfId, book.deweyCode, book.title, books, book.id)
+    : { prevBookTitle: '', nextBookTitle: '', nextPosition: 1 };
   const bookQuotes = quotes.filter((q) => q.bookId === book.id);
   const pct =
     book.pageCount > 0
@@ -142,13 +148,27 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               <h2 className="serif" style={{ margin: '0 0 4px', fontSize: '1.45rem', lineHeight: 1.25 }}>
                 {book.title}
               </h2>
-              <div style={{ color: 'var(--ink-secondary)', fontSize: '0.9rem', marginBottom: 8 }}>
+              <div style={{ color: 'var(--ink-secondary)', fontSize: '0.9rem', marginBottom: 4 }}>
                 {book.author || 'مؤلف غير محدّد'}
               </div>
+              {(book.editor || book.edition || (book.volumeCount || 1) > 1) && (
+                <div style={{ color: 'var(--ink-muted)', fontSize: '0.79rem', marginBottom: 8, lineHeight: 1.5 }}>
+                  {[
+                    book.editor ? `تحقيق/ترجمة: ${book.editor}` : '',
+                    book.edition ? `الطبعة: ${book.edition}` : '',
+                    (book.volumeCount || 1) > 1 ? `${book.volumeCount} مجلدات` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <span className="pill">{book.categoryLabel}</span>
                 <span className="pill mono">ديوي {book.deweyCode || '000'}</span>
                 <span className="pill">{READING_STATUS_LABELS[book.readingStatus]}</span>
+                {(book.volumeCount || 1) > 1 && (
+                  <span className="pill">{book.volumeCount} مجلد</span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 4, marginTop: 10 }}>
                 {[1, 2, 3, 4, 5].map((star) => (
@@ -215,6 +235,17 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   </>
                 )}
               </div>
+              {(neighbors.prevBookTitle || neighbors.nextBookTitle) && (
+                <div style={{ fontSize: '0.79rem', color: 'var(--ink-secondary)', marginBottom: 8 }}>
+                  <strong>موضعه على الرف:</strong>{' '}
+                  {[
+                    neighbors.prevBookTitle ? `بعد «${neighbors.prevBookTitle}»` : '',
+                    neighbors.nextBookTitle ? `قبل «${neighbors.nextBookTitle}»` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </div>
+              )}
               {book.locationNote && (
                 <div style={{ fontSize: '0.8rem', marginBottom: 8 }}>
                   <strong>ملاحظة:</strong> {book.locationNote}

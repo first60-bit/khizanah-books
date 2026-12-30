@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { CATEGORY_CATALOG, getCategoryMeta } from '../data/deweyCatalog';
-import { classifyBook } from '../engine/classifier';
+import { classifyBook, findDuplicateBooks } from '../engine/classifier';
 import {
   askAiToReadCover,
   getCoverScanStrategy,
@@ -19,6 +19,7 @@ import {
   scanCoverOnDeviceAndCatalog,
   type AiClassificationHint,
   type CoverScanResult,
+  type FieldConfidenceMap,
 } from '../engine/coverScanner';
 import { CoverCropper } from './CoverCropper';
 import {
@@ -108,10 +109,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [officialCoverUrl, setOfficialCoverUrl] = useState('');
   const [catalogMatches, setCatalogMatches] = useState<ExternalBookResult[]>([]);
   const [aiHint, setAiHint] = useState<AiClassificationHint | undefined>(undefined);
+  const [fieldConfidence, setFieldConfidence] = useState<FieldConfidenceMap | undefined>(undefined);
   const [showMatches, setShowMatches] = useState(false);
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
+  const [editor, setEditor] = useState('');
+  const [edition, setEdition] = useState('');
+  const [volumeCount, setVolumeCount] = useState('1');
   const [publisher, setPublisher] = useState('');
   const [publishedYear, setPublishedYear] = useState('');
   const [pageCount, setPageCount] = useState('');
@@ -132,6 +137,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [selectedShelfId, setSelectedShelfId] = useState('');
   const [locationNote, setLocationNote] = useState('');
   const [rememberAuthorRule, setRememberAuthorRule] = useState(false);
+  const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -173,6 +179,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setSearchMessage('');
     setFormError('');
     setRememberAuthorRule(false);
+    setConfirmDuplicate(false);
     setCropperImage(null);
     setPreparedCover(null);
     setCoverScanning(false);
@@ -188,11 +195,15 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setOfficialCoverUrl('');
     setCatalogMatches([]);
     setAiHint(undefined);
+    setFieldConfidence(undefined);
     setShowMatches(false);
 
     if (editingBook) {
       setTitle(editingBook.title);
       setAuthor(editingBook.author);
+      setEditor(editingBook.editor || '');
+      setEdition(editingBook.edition || '');
+      setVolumeCount(String(Math.max(1, Math.round(editingBook.volumeCount || 1))));
       setPublisher(editingBook.publisher);
       setPublishedYear(editingBook.publishedYear ? String(editingBook.publishedYear) : '');
       setPageCount(editingBook.pageCount ? String(editingBook.pageCount) : '');
@@ -214,6 +225,9 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     } else {
       setTitle('');
       setAuthor('');
+      setEditor('');
+      setEdition('');
+      setVolumeCount('1');
       setPublisher('');
       setPublishedYear('');
       setPageCount('');
@@ -251,6 +265,21 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     [tagsText]
   );
 
+  const parsedVolumeCount = useMemo(() => {
+    const num = Number(volumeCount);
+    return Number.isFinite(num) && num >= 1 ? Math.min(500, Math.round(num)) : 1;
+  }, [volumeCount]);
+
+  const duplicateMatches = useMemo(() => {
+    if (editingBook) return [];
+    if (!title.trim() && !isbn.trim()) return [];
+    return findDuplicateBooks({ title, author, isbn }, books);
+  }, [editingBook, title, author, isbn, books]);
+
+  useEffect(() => {
+    setConfirmDuplicate(false);
+  }, [title, author, isbn]);
+
   const suggestion = useMemo(
     () =>
       classifyBook({
@@ -259,6 +288,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
         description,
         categories: externalCategories,
         tags: parsedTags,
+        volumeCount: parsedVolumeCount,
         deweyOverride: deweyInput.trim() || undefined,
         aiHint,
         mode,
@@ -267,7 +297,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
         rules,
         excludeBookId: editingBook?.id,
       }),
-    [title, author, description, externalCategories, parsedTags, deweyInput, aiHint, mode, shelves, books, rules, editingBook]
+    [title, author, description, externalCategories, parsedTags, parsedVolumeCount, deweyInput, aiHint, mode, shelves, books, rules, editingBook]
   );
 
   const effectiveShelfId =
@@ -289,10 +319,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setOfficialCoverUrl(result.officialCoverUrl);
     setCatalogMatches(result.catalogMatches);
     setAiHint(result.aiHint);
+    setFieldConfidence(result.fieldConfidence);
 
     const m = result.merged;
     if (m.title) setTitle(m.title);
     if (m.author) setAuthor(m.author);
+    if (m.editor) setEditor(m.editor);
+    if (m.edition) setEdition(m.edition);
+    if (m.volumeCount && m.volumeCount > 0) setVolumeCount(String(Math.min(500, Math.round(m.volumeCount))));
     if (m.publisher) setPublisher(m.publisher);
     if (m.publishedYear > 0) setPublishedYear(String(m.publishedYear));
     if (m.pageCount > 0) setPageCount(String(m.pageCount));
@@ -613,6 +647,11 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       return;
     }
 
+    if (!editingBook && duplicateMatches.length > 0 && !confirmDuplicate) {
+      setFormError('يبدو أن هذا الكتاب موجود مسبقاً في مكتبتك — فعّل خيار «إضافة كنسخة أخرى في المكتبة» للمتابعة.');
+      return;
+    }
+
     setSaving(true);
     setFormError('');
 
@@ -629,17 +668,29 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       ? Math.min(parsedPages, editingBook?.currentPage || 0)
       : editingBook?.currentPage || 0;
 
+    const maxPosOnTarget = books
+      .filter(
+        (b) =>
+          b.shelfId === effectiveShelfId &&
+          b.readingStatus !== 'wishlist' &&
+          b.id !== editingBook?.id
+      )
+      .reduce((max, b) => Math.max(max, Math.round(b.positionInShelf || 0)), 0);
+
     const position =
       readingStatus === 'wishlist'
         ? 0
         : isManuallyPinned && effectiveShelfId !== suggestion.shelfId
-        ? books.filter((b) => b.shelfId === effectiveShelfId && b.readingStatus !== 'wishlist').length + 1
+        ? maxPosOnTarget + 1
         : suggestion.positionInShelf;
 
     const payload: Omit<Book, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
       title: title.trim().slice(0, 250),
       author: author.trim().slice(0, 200),
+      editor: editor.trim().slice(0, 200),
       publisher: publisher.trim().slice(0, 160),
+      edition: edition.trim().slice(0, 80),
+      volumeCount: parsedVolumeCount,
       publishedYear: Number(publishedYear) > 0 ? Math.min(2100, Math.round(Number(publishedYear))) : 0,
       pageCount: parsedPages,
       currentPage: safeCurrentPage,
@@ -1060,7 +1111,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
             {/* Book Fields */}
             <div className="form-grid">
               <div className="form-field">
-                <label className="form-label" htmlFor="book-title-input">عنوان الكتاب *</label>
+                <label className="form-label" htmlFor="book-title-input">
+                  عنوان الكتاب *
+                  {fieldConfidence?.title ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.title}%
+                    </span>
+                  ) : null}
+                </label>
                 <input
                   id="book-title-input"
                   className="input"
@@ -1068,20 +1126,80 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                   maxLength={250}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="مثال: العادات الذرية"
+                  placeholder="مثال: كشاف القناع عن الإقناع"
                 />
               </div>
 
               <div className="form-field">
-                <label className="form-label" htmlFor="book-author-input">المؤلف</label>
+                <label className="form-label" htmlFor="book-author-input">
+                  المؤلف
+                  {fieldConfidence?.author ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.author}%
+                    </span>
+                  ) : null}
+                </label>
                 <input
                   id="book-author-input"
                   className="input"
                   maxLength={200}
                   value={author}
                   onChange={(e) => setAuthor(e.target.value)}
-                  placeholder="مثال: جيمس كلير"
+                  placeholder="مثال: منصور بن يونس البهوتي"
                 />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="book-editor-input">
+                  المحقق / المترجم
+                  {fieldConfidence?.editor ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.editor}%
+                    </span>
+                  ) : null}
+                </label>
+                <input
+                  id="book-editor-input"
+                  className="input"
+                  maxLength={200}
+                  value={editor}
+                  onChange={(e) => setEditor(e.target.value)}
+                  placeholder="اختياري (مثال: محمد محيي الدين)"
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="book-edition-input">
+                  الطبعة / عدد المجلدات
+                  {fieldConfidence?.edition ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.edition}%
+                    </span>
+                  ) : null}
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    id="book-edition-input"
+                    className="input"
+                    maxLength={80}
+                    value={edition}
+                    onChange={(e) => setEdition(e.target.value)}
+                    placeholder="الأولى / المحققة"
+                  />
+                  <input
+                    id="book-volumes-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    max={500}
+                    style={{ width: 90 }}
+                    value={volumeCount}
+                    onChange={(e) => setVolumeCount(e.target.value)}
+                    placeholder="1"
+                    title="عدد المجلدات"
+                    aria-label="عدد المجلدات"
+                  />
+                </div>
               </div>
 
               <div className="form-field">
@@ -1115,7 +1233,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
               </div>
 
               <div className="form-field">
-                <label className="form-label" htmlFor="book-isbn-input">رقم ISBN</label>
+                <label className="form-label" htmlFor="book-isbn-input">
+                  رقم ISBN
+                  {fieldConfidence?.isbn ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.isbn}%
+                    </span>
+                  ) : null}
+                </label>
                 <input
                   id="book-isbn-input"
                   className="input mono"
@@ -1140,7 +1265,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
               </div>
 
               <div className="form-field">
-                <label className="form-label" htmlFor="book-publisher-input">الناشر / السنة</label>
+                <label className="form-label" htmlFor="book-publisher-input">
+                  الناشر / السنة
+                  {fieldConfidence?.publisher ? (
+                    <span className="pill mono" style={{ marginRight: 6, fontSize: '0.68rem', padding: '1px 6px' }}>
+                      {fieldConfidence.publisher}%
+                    </span>
+                  ) : null}
+                </label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     id="book-publisher-input"
@@ -1314,25 +1446,30 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                       التصنيف: <strong>{suggestion.categoryLabel}</strong> • رمز ديوي:{' '}
                       <span className="mono">{suggestion.deweyCode}</span> ({suggestion.deweyLabel}) • الترتيب المقترح: #{suggestion.positionInShelf}
                     </div>
+                    {(suggestion.prevBookTitle || suggestion.nextBookTitle) && (
+                      <div style={{ fontSize: '0.79rem', color: 'var(--ink-secondary)' }}>
+                        موضعه بين الكتب:{' '}
+                        <strong>
+                          {[
+                            suggestion.prevBookTitle ? `بعد «${suggestion.prevBookTitle}»` : '',
+                            suggestion.nextBookTitle ? `قبل «${suggestion.nextBookTitle}»` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </strong>
+                      </div>
+                    )}
                     <div style={{ fontSize: '0.78rem', color: 'var(--accent-primary)' }}>
                       السبب: {suggestion.reason}
                     </div>
-                    {suggestion.isShelfFull && (
+                    {suggestion.overflowedFromShelfName && (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--accent-warning, #9a6700)', fontWeight: 600 }}>
+                        امتداد آلي: وصل رف «{suggestion.overflowedFromShelfName}» إلى سعته ({parsedVolumeCount} مجلد) فوُجّه الكتاب تلقائياً إلى «{suggestion.shelfName}».
+                      </div>
+                    )}
+                    {suggestion.isShelfFull && !suggestion.overflowedFromShelfName && (
                       <div style={{ fontSize: '0.78rem', color: 'var(--accent-danger)', fontWeight: 600 }}>
-                        تنبيه: هذا الرف وصل إلى سعته.
-                        {suggestion.alternativeShelfName && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: '0 6px', textDecoration: 'underline' }}
-                            onClick={() => {
-                              setOverrideShelf(true);
-                              setSelectedShelfId(suggestion.alternativeShelfId);
-                            }}
-                          >
-                            انقله إلى «{suggestion.alternativeShelfName}»
-                          </button>
-                        )}
+                        تنبيه: وصل هذا الرف إلى سعته ولا يوجد رف بديل متسع حالياً.
                       </div>
                     )}
                     <div style={{ marginTop: 6 }}>
@@ -1447,6 +1584,46 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {!editingBook && duplicateMatches.length > 0 && (
+              <div
+                id="duplicate-warning-card"
+                role="alert"
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  background: 'rgba(212, 168, 87, 0.14)',
+                  border: '1px solid var(--accent-brass, #b78932)',
+                  fontSize: '0.84rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontWeight: 700, color: 'var(--ink-primary)' }}>
+                  تنبيه تكرار: هذا الكتاب موجود مسبقاً في مكتبتك ({duplicateMatches.length})
+                </div>
+                <ul style={{ margin: 0, paddingRight: 18, color: 'var(--ink-secondary)', lineHeight: 1.6 }}>
+                  {duplicateMatches.slice(0, 3).map((dup) => (
+                    <li key={dup.id}>
+                      <strong>{dup.title}</strong>
+                      {dup.author ? ` — ${dup.author}` : ''}
+                      {dup.isbn ? ` (${dup.isbn})` : ''}
+                      {dup.shelfId ? ` • ${shelves.find((s) => s.id === dup.shelfId)?.name || 'رف غير محدّد'}` : ''}
+                    </li>
+                  ))}
+                </ul>
+                <label className="checkbox-row" style={{ marginTop: 2 }}>
+                  <input
+                    id="confirm-duplicate-checkbox"
+                    type="checkbox"
+                    checked={confirmDuplicate}
+                    onChange={(e) => setConfirmDuplicate(e.target.checked)}
+                  />
+                  <span>إضافة كنسخة أخرى في المكتبة</span>
+                </label>
               </div>
             )}
 
