@@ -1,0 +1,27 @@
+# Dependencies & Build
+node_modules/
+dist/
+bun.lock
+*.log
+*.tsbuildinfo
+
+# Local secrets & personal cloud configs
+.env
+.env.*
+!.env.example
+.firebaserc
+firebase-applet-config.json
+
+# Editor / VM / Home directory safety exclusions
+.android/
+.gradle/
+.gemini/
+.config/
+.local/
+.npm/
+.cache/
+.bashrc
+.bash_logout
+.profile
+.gitconfig
+upload/

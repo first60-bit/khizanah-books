@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "LibrarySettings": {
+      "title": "Library Settings",
+      "description": "Per-user library preferences, classification mode, location mode, and local backup preference.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "libraryName": { "type": "string", "maxLength": 120 },
+        "defaultLocationMode": { "type": "string", "enum": ["both", "physical", "virtual"] },
+        "defaultClassificationMode": { "type": "string", "enum": ["auto", "dewey", "manual"] },
+        "storagePreference": { "type": "string", "enum": ["cloud", "cloud_and_file"] },
+        "localBackupLabel": { "type": "string", "maxLength": 160 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "ownerId",
+        "libraryName",
+        "defaultLocationMode",
+        "defaultClassificationMode",
+        "storagePreference",
+        "localBackupLabel",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Shelf": {
+      "title": "Shelf",
+      "description": "Physical cabinet shelf or virtual category shelf with optional Dewey decimal range and auto-match keywords.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "shelfType": { "type": "string", "enum": ["physical", "virtual"] },
+        "room": { "type": "string", "maxLength": 80 },
+        "cabinetName": { "type": "string", "maxLength": 80 },
+        "shelfNumber": { "type": "number" },
+        "categoryKey": { "type": "string", "maxLength": 60 },
+        "deweyStart": { "type": "number" },
+        "deweyEnd": { "type": "number" },
+        "capacity": { "type": "number" },
+        "color": { "type": "string", "maxLength": 20 },
+        "keywords": { "type": "array", "maxItems": 30 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "shelfType",
+        "room",
+        "cabinetName",
+        "shelfNumber",
+        "categoryKey",
+        "deweyStart",
+        "deweyEnd",
+        "capacity",
+        "color",
+        "keywords",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "A book in the user's library or wishlist, with auto/dewey/manual classification and placement locking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 250 },
+        "author": { "type": "string", "maxLength": 200 },
+        "publisher": { "type": "string", "maxLength": 160 },
+        "publishedYear": { "type": "number" },
+        "pageCount": { "type": "number" },
+        "currentPage": { "type": "number" },
+        "isbn": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "coverUrl": { "type": "string", "maxLength": 120000 },
+        "coverColor": { "type": "string", "maxLength": 20 },
+        "categoryKey": { "type": "string", "maxLength": 60 },
+        "categoryLabel": { "type": "string", "maxLength": 100 },
+        "deweyCode": { "type": "string", "maxLength": 20 },
+        "classificationMode": { "type": "string", "enum": ["auto", "dewey", "manual"] },
+        "classificationReason": { "type": "string", "maxLength": 280 },
+        "classificationConfidence": { "type": "number" },
+        "shelfId": { "type": "string", "maxLength": 128 },
+        "locationNote": { "type": "string", "maxLength": 200 },
+        "positionInShelf": { "type": "number" },
+        "placementLocked": { "type": "boolean" },
+        "readingStatus": { "type": "string", "enum": ["want_to_read", "reading", "finished", "paused", "wishlist"] },
+        "rating": { "type": "number" },
+        "tags": { "type": "array", "maxItems": 15 },
+        "loanedTo": { "type": "string", "maxLength": 120 },
+        "loanDate": { "type": "string", "maxLength": 32 },
+        "wishlistStore": { "type": "string", "maxLength": 120 },
+        "wishlistPrice": { "type": "number" },
+        "wishlistUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "author",
+        "publisher",
+        "publishedYear",
+        "pageCount",
+        "currentPage",
+        "isbn",
+        "description",
+        "coverUrl",
+        "coverColor",
+        "categoryKey",
+        "categoryLabel",
+        "deweyCode",
+        "classificationMode",
+        "classificationReason",
+        "classificationConfidence",
+        "shelfId",
+        "locationNote",
+        "positionInShelf",
+        "placementLocked",
+        "readingStatus",
+        "rating",
+        "tags",
+        "loanedTo",
+        "loanDate",
+        "wishlistStore",
+        "wishlistPrice",
+        "wishlistUrl",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Quote": {
+      "title": "Quote",
+      "description": "Saved quote or reading note attached to a book owned by the same user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "bookTitle": { "type": "string", "maxLength": 250 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "pageNumber": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["ownerId", "bookId", "bookTitle", "text", "pageNumber", "comment", "createdAt"]
+    },
+    "PlacementRule": {
+      "title": "Placement Rule",
+      "description": "User-defined or learned auto-placement rule mapping author/keyword/category/dewey prefix to a target shelf.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "matchType": { "type": "string", "enum": ["author", "keyword", "category", "dewey_prefix"] },
+        "matchValue": { "type": "string", "maxLength": 120 },
+        "targetShelfId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["ownerId", "matchType", "matchValue", "targetShelfId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/librarySettings/{userId}": {
+      "schema": "LibrarySettings",
+      "description": "Private user library settings keyed by auth UID."
+    },
+    "/shelves/{shelfId}": {
+      "schema": "Shelf",
+      "description": "Private user shelves (physical or virtual) filtered by ownerId."
+    },
+    "/books/{bookId}": {
+      "schema": "Book",
+      "description": "Private user books and wishlist entries filtered by ownerId."
+    },
+    "/quotes/{quoteId}": {
+      "schema": "Quote",
+      "description": "Private book quotes filtered by ownerId with bookId ownership check."
+    },
+    "/placementRules/{ruleId}": {
+      "schema": "PlacementRule",
+      "description": "Private learned/custom placement rules filtered by ownerId with targetShelfId ownership check."
+    }
+  }
+}

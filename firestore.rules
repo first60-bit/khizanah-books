@@ -1,0 +1,307 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. /librarySettings/{userId} -> ownerId: string (immutable, == userId), libraryName: string (<= 120),
+//    defaultLocationMode: enum ('both','physical','virtual'), defaultClassificationMode: enum ('auto','dewey','manual'),
+//    storagePreference: enum ('cloud','cloud_and_file'), localBackupLabel: string (<= 160),
+//    theme: enum ('light','dark'), createdAt: number (immutable), updatedAt: number.
+// 2. /shelves/{shelfId} -> ownerId: string (immutable), name: string (<= 120), shelfType: enum ('physical','virtual'),
+//    room: string (<= 80), cabinetName: string (<= 80), shelfNumber: number (0..1000), categoryKey: string (<= 60),
+//    deweyStart: number (0..999), deweyEnd: number (0..999, >= deweyStart), capacity: number (1..500),
+//    color: hex '#RRGGBB', keywords: list (<= 30 strings), sortOrder: number (0..10000),
+//    createdAt: number (immutable), updatedAt: number.
+// 3. /books/{bookId} -> ownerId: string (immutable), title: string (<= 250), author: string (<= 200),
+//    publisher: string (<= 160), publishedYear: number (0..2100), pageCount: number (0..50000),
+//    currentPage: number (0..50000), isbn: string (<= 32), description: string (<= 3000),
+//    coverUrl: string (<= 120000, empty or http(s) or base64 image data URI), coverColor: hex '#RRGGBB',
+//    categoryKey: string (<= 60), categoryLabel: string (<= 100), deweyCode: string (<= 20),
+//    classificationMode: enum ('auto','dewey','manual'), classificationReason: string (<= 280),
+//    classificationConfidence: number (0..100), shelfId: string (<= 128, empty or owned shelf),
+//    locationNote: string (<= 200), positionInShelf: number (0..10000), placementLocked: bool,
+//    readingStatus: enum ('want_to_read','reading','finished','paused','wishlist'), rating: number (0..5),
+//    tags: list (<= 15 strings), loanedTo: string (<= 120), loanDate: string (<= 32),
+//    wishlistStore: string (<= 120), wishlistPrice: number (0..1000000),
+//    wishlistUrl: string (<= 500, empty or http(s)), notes: string (<= 2000),
+//    createdAt: number (immutable), updatedAt: number.
+// 4. /quotes/{quoteId} -> ownerId: string (immutable), bookId: string (immutable, owned book),
+//    bookTitle: string (<= 250), text: string (<= 2000), pageNumber: number (0..50000),
+//    comment: string (<= 800), createdAt: number (immutable).
+// 5. /placementRules/{ruleId} -> ownerId: string (immutable), matchType: enum ('author','keyword','category','dewey_prefix'),
+//    matchValue: string (<= 120), targetShelfId: string (owned shelf), createdAt: number (immutable).
+//
+// Access Matrix:
+// - /librarySettings/{userId}: get, delete -> isOwner(userId); list -> false; create, update -> isOwner(userId) + schema validator + immutable ownerId/createdAt.
+// - /shelves/{shelfId}: get, list, delete -> owner (resource.data.ownerId == request.auth.uid); create, update -> owner + schema validator.
+// - /books/{bookId}: get, list, delete -> owner; create, update -> owner + schema validator + owned shelfId check.
+// - /quotes/{quoteId}: get, list, delete -> owner; create -> owner + owned bookId check; update -> owner + schema validator + immutable ownerId/bookId/createdAt.
+// - /placementRules/{ruleId}: get, list, delete -> owner; create, update -> owner + schema validator + owned targetShelfId check.
+// - All other paths: denied.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches("^#[0-9a-fA-F]{6}$");
+    }
+
+    function isOptionalHttpUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val == '' ||
+        val.matches("^https://.*") ||
+        val.matches("^http://.*")
+      );
+    }
+
+    function isOptionalCoverUrl(val) {
+      return val is string && val.size() <= 120000 && (
+        val == '' ||
+        val.matches("^https://.*") ||
+        val.matches("^http://.*") ||
+        val.matches("^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$")
+      );
+    }
+
+    function ownsShelf(shelfId) {
+      return shelfId == '' || (
+        shelfId is string &&
+        shelfId.size() <= 128 &&
+        exists(/databases/$(database)/documents/shelves/$(shelfId)) &&
+        get(/databases/$(database)/documents/shelves/$(shelfId)).data.ownerId == request.auth.uid
+      );
+    }
+
+    function ownsRequiredShelf(shelfId) {
+      return shelfId is string &&
+        shelfId.size() > 0 &&
+        shelfId.size() <= 128 &&
+        exists(/databases/$(database)/documents/shelves/$(shelfId)) &&
+        get(/databases/$(database)/documents/shelves/$(shelfId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsBook(bookId) {
+      return bookId is string &&
+        bookId.size() > 0 &&
+        bookId.size() <= 128 &&
+        exists(/databases/$(database)/documents/books/$(bookId)) &&
+        get(/databases/$(database)/documents/books/$(bookId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidLibrarySettings(data) {
+      let fields = [
+        'ownerId', 'libraryName', 'defaultLocationMode',
+        'defaultClassificationMode', 'storagePreference',
+        'localBackupLabel', 'theme', 'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.libraryName, 120) &&
+        data.defaultLocationMode in ['both', 'physical', 'virtual'] &&
+        data.defaultClassificationMode in ['auto', 'dewey', 'manual'] &&
+        data.storagePreference in ['cloud', 'cloud_and_file'] &&
+        isBoundedString(data.localBackupLabel, 160) &&
+        data.theme in ['light', 'dark'] &&
+        isNumberInRange(data.createdAt, 1000000000000, 9999999999999) &&
+        isNumberInRange(data.updatedAt, 1000000000000, 9999999999999);
+    }
+
+    function isValidShelf(data) {
+      let fields = [
+        'ownerId', 'name', 'shelfType', 'room', 'cabinetName',
+        'shelfNumber', 'categoryKey', 'deweyStart', 'deweyEnd',
+        'capacity', 'color', 'keywords', 'sortOrder',
+        'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.name, 120) &&
+        data.shelfType in ['physical', 'virtual'] &&
+        isBoundedString(data.room, 80) &&
+        isBoundedString(data.cabinetName, 80) &&
+        isNumberInRange(data.shelfNumber, 0, 1000) &&
+        isNonEmptyString(data.categoryKey, 60) &&
+        isNumberInRange(data.deweyStart, 0, 999) &&
+        isNumberInRange(data.deweyEnd, 0, 999) &&
+        data.deweyEnd >= data.deweyStart &&
+        isNumberInRange(data.capacity, 1, 500) &&
+        isHexColor(data.color) &&
+        data.keywords is list &&
+        data.keywords.size() <= 30 &&
+        isNumberInRange(data.sortOrder, 0, 10000) &&
+        isNumberInRange(data.createdAt, 1000000000000, 9999999999999) &&
+        isNumberInRange(data.updatedAt, 1000000000000, 9999999999999);
+    }
+
+    function isValidBook(data) {
+      let fields = [
+        'ownerId', 'title', 'author', 'publisher', 'publishedYear',
+        'pageCount', 'currentPage', 'isbn', 'description', 'coverUrl',
+        'coverColor', 'categoryKey', 'categoryLabel', 'deweyCode',
+        'classificationMode', 'classificationReason', 'classificationConfidence',
+        'shelfId', 'locationNote', 'positionInShelf', 'placementLocked',
+        'readingStatus', 'rating', 'tags', 'loanedTo', 'loanDate',
+        'wishlistStore', 'wishlistPrice', 'wishlistUrl', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.title, 250) &&
+        isBoundedString(data.author, 200) &&
+        isBoundedString(data.publisher, 160) &&
+        isNumberInRange(data.publishedYear, 0, 2100) &&
+        isNumberInRange(data.pageCount, 0, 50000) &&
+        isNumberInRange(data.currentPage, 0, 50000) &&
+        isBoundedString(data.isbn, 32) &&
+        isBoundedString(data.description, 3000) &&
+        isOptionalCoverUrl(data.coverUrl) &&
+        isHexColor(data.coverColor) &&
+        isNonEmptyString(data.categoryKey, 60) &&
+        isBoundedString(data.categoryLabel, 100) &&
+        isBoundedString(data.deweyCode, 20) &&
+        data.classificationMode in ['auto', 'dewey', 'manual'] &&
+        isBoundedString(data.classificationReason, 280) &&
+        isNumberInRange(data.classificationConfidence, 0, 100) &&
+        isBoundedString(data.shelfId, 128) &&
+        isBoundedString(data.locationNote, 200) &&
+        isNumberInRange(data.positionInShelf, 0, 10000) &&
+        data.placementLocked is bool &&
+        data.readingStatus in ['want_to_read', 'reading', 'finished', 'paused', 'wishlist'] &&
+        isNumberInRange(data.rating, 0, 5) &&
+        data.tags is list &&
+        data.tags.size() <= 15 &&
+        isBoundedString(data.loanedTo, 120) &&
+        isBoundedString(data.loanDate, 32) &&
+        isBoundedString(data.wishlistStore, 120) &&
+        isNumberInRange(data.wishlistPrice, 0, 1000000) &&
+        isOptionalHttpUrl(data.wishlistUrl, 500) &&
+        isBoundedString(data.notes, 2000) &&
+        isNumberInRange(data.createdAt, 1000000000000, 9999999999999) &&
+        isNumberInRange(data.updatedAt, 1000000000000, 9999999999999);
+    }
+
+    function isValidQuote(data) {
+      let fields = [
+        'ownerId', 'bookId', 'bookTitle', 'text', 'pageNumber', 'comment', 'createdAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.bookId, 128) &&
+        isNonEmptyString(data.bookTitle, 250) &&
+        isNonEmptyString(data.text, 2000) &&
+        isNumberInRange(data.pageNumber, 0, 50000) &&
+        isBoundedString(data.comment, 800) &&
+        isNumberInRange(data.createdAt, 1000000000000, 9999999999999);
+    }
+
+    function isValidPlacementRule(data) {
+      let fields = [
+        'ownerId', 'matchType', 'matchValue', 'targetShelfId', 'createdAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        data.matchType in ['author', 'keyword', 'category', 'dewey_prefix'] &&
+        isNonEmptyString(data.matchValue, 120) &&
+        isNonEmptyString(data.targetShelfId, 128) &&
+        isNumberInRange(data.createdAt, 1000000000000, 9999999999999);
+    }
+
+    match /librarySettings/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        request.resource.data.ownerId == userId &&
+        isValidLibrarySettings(request.resource.data);
+      allow update: if isOwner(userId) &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidLibrarySettings(request.resource.data);
+    }
+
+    match /shelves/{shelfId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidShelf(request.resource.data);
+      allow update: if isDocOwner() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidShelf(request.resource.data);
+    }
+
+    match /books/{bookId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidBook(request.resource.data) &&
+        ownsShelf(request.resource.data.shelfId);
+      allow update: if isDocOwner() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidBook(request.resource.data) &&
+        (request.resource.data.shelfId == resource.data.shelfId || ownsShelf(request.resource.data.shelfId));
+    }
+
+    match /quotes/{quoteId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidQuote(request.resource.data) &&
+        ownsBook(request.resource.data.bookId);
+      allow update: if isDocOwner() &&
+        areImmutableFieldsUnchanged(['ownerId', 'bookId', 'createdAt']) &&
+        isValidQuote(request.resource.data);
+    }
+
+    match /placementRules/{ruleId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidPlacementRule(request.resource.data) &&
+        ownsRequiredShelf(request.resource.data.targetShelfId);
+      allow update: if isDocOwner() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidPlacementRule(request.resource.data) &&
+        (request.resource.data.targetShelfId == resource.data.targetShelfId || ownsRequiredShelf(request.resource.data.targetShelfId));
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

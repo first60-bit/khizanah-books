@@ -1,0 +1,28 @@
+{
+  "name": "خِزَانة — مكتبتك الذكية",
+  "short_name": "خِزَانة",
+  "description": "صوّر غلاف أي كتاب ليقرأه الذكاء الاصطناعي ويجلب بياناته ويصنّفه في مكانه بالمكتبة آلياً.",
+  "dir": "rtl",
+  "lang": "ar",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#1E4D3B",
+  "background_color": "#F7F3EB",
+  "categories": ["books", "education", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
