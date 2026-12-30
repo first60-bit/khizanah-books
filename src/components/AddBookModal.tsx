@@ -13,11 +13,22 @@ import {
 import { CATEGORY_CATALOG, getCategoryMeta } from '../data/deweyCatalog';
 import { classifyBook } from '../engine/classifier';
 import {
+  askAiToReadCover,
+  getCoverScanStrategy,
   hasGeminiKey,
-  scanBookCover,
+  scanCoverOnDeviceAndCatalog,
   type AiClassificationHint,
+  type CoverScanResult,
 } from '../engine/coverScanner';
-import { compressCoverImage, pickCoverColor } from '../utils/coverImage';
+import { CoverCropper } from './CoverCropper';
+import {
+  compressCoverImage,
+  loadImageFromFile,
+  pickCoverColor,
+  prepareCoverForScan,
+  type PreparedCoverScan,
+} from '../utils/coverImage';
+import { validateIsbnInput } from '../utils/isbn';
 import type {
   Book,
   ClassificationMode,
@@ -26,6 +37,14 @@ import type {
   ReadingStatus,
   Shelf,
 } from '../types';
+
+function formatCatalogSource(item: ExternalBookResult): string {
+  if (item.source === 'merged' || (item.sources && item.sources.length > 1)) {
+    return 'Google Books + Open Library';
+  }
+  if (item.source === 'open_library') return 'Open Library';
+  return 'Google Books';
+}
 
 interface AddBookModalProps {
   open: boolean;
@@ -65,17 +84,25 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [searchResults, setSearchResults] = useState<ExternalBookResult[]>([]);
   const [searchMessage, setSearchMessage] = useState('');
   const [scanningBarcode, setScanningBarcode] = useState(false);
+  const [barcodeEngineHint, setBarcodeEngineHint] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const barcodeIntervalRef = useRef<number | null>(null);
+  const zxingControlsRef = useRef<{ stop: () => void } | null>(null);
   const cameraScanInputRef = useRef<HTMLInputElement | null>(null);
   const galleryScanInputRef = useRef<HTMLInputElement | null>(null);
 
-  // AI Cover Scan state
+  // 3-layer Cover Scan state
+  const [cropperImage, setCropperImage] = useState<HTMLImageElement | null>(null);
+  const [preparedCover, setPreparedCover] = useState<PreparedCoverScan | null>(null);
   const [coverScanning, setCoverScanning] = useState(false);
   const [scanStage, setScanStage] = useState('');
   const [scanPercent, setScanPercent] = useState(0);
   const [scanEngineUsed, setScanEngineUsed] = useState<'gemini' | 'ocr' | null>(null);
   const [scanDurationMs, setScanDurationMs] = useState<number | null>(null);
+  const [localConfidence, setLocalConfidence] = useState<'high' | 'medium' | 'low' | null>(null);
+  const [catalogMerged, setCatalogMerged] = useState(false);
+  const [needsAiOffer, setNeedsAiOffer] = useState(false);
   const [scanNotice, setScanNotice] = useState('');
   const [capturedThumbUrl, setCapturedThumbUrl] = useState('');
   const [officialCoverUrl, setOfficialCoverUrl] = useState('');
@@ -109,14 +136,31 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [formError, setFormError] = useState('');
 
   const geminiReady = open ? hasGeminiKey() : false;
+  const scanStrategy = open ? getCoverScanStrategy() : 'layered_on_demand';
+  const isbnValidation = useMemo(() => validateIsbnInput(isbn), [isbn]);
 
   const stopBarcodeScanner = () => {
+    if (barcodeIntervalRef.current !== null) {
+      window.clearInterval(barcodeIntervalRef.current);
+      barcodeIntervalRef.current = null;
+    }
+    if (zxingControlsRef.current) {
+      try {
+        zxingControlsRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+      zxingControlsRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
     setScanningBarcode(false);
+    setBarcodeEngineHint('');
   };
+
+  useEffect(() => () => stopBarcodeScanner(), []);
 
   useEffect(() => {
     if (!open) {
@@ -129,11 +173,16 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setSearchMessage('');
     setFormError('');
     setRememberAuthorRule(false);
+    setCropperImage(null);
+    setPreparedCover(null);
     setCoverScanning(false);
     setScanStage('');
     setScanPercent(0);
     setScanEngineUsed(null);
     setScanDurationMs(null);
+    setLocalConfidence(null);
+    setCatalogMerged(false);
+    setNeedsAiOffer(false);
     setScanNotice('');
     setCapturedThumbUrl('');
     setOfficialCoverUrl('');
@@ -184,7 +233,6 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       setSelectedShelfId(shelves[0]?.id || '');
       setLocationNote('');
 
-      // Gently focus scanner card when opened in scan mode
       if (initialScanMode) {
         window.setTimeout(() => {
           document.getElementById('cover-scan-hero-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -231,62 +279,130 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
 
   const effectiveShelf = shelves.find((s) => s.id === effectiveShelfId);
 
+  const applyScanResult = (result: CoverScanResult) => {
+    setScanEngineUsed(result.engine);
+    setScanDurationMs(result.durationMs ?? null);
+    setLocalConfidence(result.localConfidence ?? null);
+    setCatalogMerged(Boolean(result.catalogMerged));
+    setNeedsAiOffer(Boolean(result.needsAiOffer));
+    setCapturedThumbUrl(result.capturedThumbUrl);
+    setOfficialCoverUrl(result.officialCoverUrl);
+    setCatalogMatches(result.catalogMatches);
+    setAiHint(result.aiHint);
+
+    const m = result.merged;
+    if (m.title) setTitle(m.title);
+    if (m.author) setAuthor(m.author);
+    if (m.publisher) setPublisher(m.publisher);
+    if (m.publishedYear > 0) setPublishedYear(String(m.publishedYear));
+    if (m.pageCount > 0) setPageCount(String(m.pageCount));
+    if (m.isbn) setIsbn(m.isbn);
+    if (m.description) setDescription(m.description);
+    if (m.categories.length > 0) setExternalCategories(m.categories);
+    if (m.tags.length > 0) setTagsText(m.tags.join('، '));
+    if (result.aiHint?.deweyCode) setDeweyInput(result.aiHint.deweyCode);
+
+    setCoverUrl(result.officialCoverUrl || result.capturedThumbUrl);
+    setOverrideShelf(false);
+
+    if (result.fallbackNotice) {
+      setScanNotice(result.fallbackNotice);
+    } else if (!m.title) {
+      setScanNotice('لم نتمكن من قراءة عنوان واضح من الصورة — جرّب إعادة القصّ أو اطلب من الذكاء قراءة الغلاف.');
+    } else {
+      setScanNotice(
+        result.engine === 'gemini'
+          ? result.catalogMerged
+            ? 'قرأ الذكاء الغلاف ودمج بياناته من Google Books و Open Library — راجع قبل الإضافة.'
+            : 'قرأ الذكاء الغلاف وعبّأ البيانات وحدّد الرف المقترح — راجع قبل الإضافة.'
+          : 'تمت قراءة الغلاف وجلب بياناته — راجع البيانات قبل الحفظ.'
+      );
+    }
+  };
+
   const handleCoverScanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
+    setFormError('');
+    setScanNotice('');
+    setScanEngineUsed(null);
+    setLocalConfidence(null);
+    setCatalogMerged(false);
+    setNeedsAiOffer(false);
+    setCatalogMatches([]);
+    setShowMatches(false);
+
+    try {
+      const img = await loadImageFromFile(file);
+      setCropperImage(img);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'تعذّر فتح صورة الغلاف.');
+    }
+  };
+
+  const handleCropConfirm = async (canvas: HTMLCanvasElement) => {
+    setCropperImage(null);
     setCoverScanning(true);
     setScanNotice('');
     setFormError('');
-    setScanPercent(5);
-    setScanStage('تحضير صورة الغلاف...');
+    setScanPercent(10);
+    setScanStage('تحضير صورة الغلاف المقصوصة على جهازك...');
 
     try {
-      const result = await scanBookCover(file, (msg, pct) => {
+      const prepared = await prepareCoverForScan(canvas);
+      setPreparedCover(prepared);
+      setCapturedThumbUrl(prepared.thumbDataUrl);
+      setCoverUrl((curr) => curr || prepared.thumbDataUrl);
+
+      const useAiDirectly = getCoverScanStrategy() === 'ai_first' && hasGeminiKey();
+      const result = useAiDirectly
+        ? await askAiToReadCover(prepared, (msg, pct) => {
+            setScanStage(msg);
+            setScanPercent(pct);
+          })
+        : await scanCoverOnDeviceAndCatalog(prepared, (msg, pct) => {
+            setScanStage(msg);
+            setScanPercent(pct);
+          });
+
+      applyScanResult(result);
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : 'تعذّر تحليل صورة الغلاف. حاول بصورة أوضح أو أدخل البيانات يدوياً.'
+      );
+    } finally {
+      setCoverScanning(false);
+    }
+  };
+
+  const handleAskAiForCover = async () => {
+    if (!preparedCover) return;
+    if (!hasGeminiKey()) {
+      setScanNotice(
+        'لتفعيل «اسأل الذكاء أن يقرأ الغلاف»، أضف مفتاح Gemini المجاني من صفحة «الحفظ والمزامنة» أولاً.'
+      );
+      return;
+    }
+
+    setCoverScanning(true);
+    setFormError('');
+    setScanNotice('');
+    setScanPercent(20);
+    setScanStage('الطبقة 3: تجهيز الغلاف المقصوص للتحليل الذكي...');
+
+    try {
+      const result = await askAiToReadCover(preparedCover, (msg, pct) => {
         setScanStage(msg);
         setScanPercent(pct);
       });
-
-      setScanEngineUsed(result.engine);
-      setScanDurationMs(result.durationMs ?? null);
-      setCapturedThumbUrl(result.capturedThumbUrl);
-      setOfficialCoverUrl(result.officialCoverUrl);
-      setCatalogMatches(result.catalogMatches);
-      setAiHint(result.aiHint);
-
-      const m = result.merged;
-      if (m.title) setTitle(m.title);
-      if (m.author) setAuthor(m.author);
-      if (m.publisher) setPublisher(m.publisher);
-      if (m.publishedYear > 0) setPublishedYear(String(m.publishedYear));
-      if (m.pageCount > 0) setPageCount(String(m.pageCount));
-      if (m.isbn) setIsbn(m.isbn);
-      if (m.description) setDescription(m.description);
-      if (m.categories.length > 0) setExternalCategories(m.categories);
-      if (m.tags.length > 0) setTagsText(m.tags.join('، '));
-      if (result.aiHint?.deweyCode) setDeweyInput(result.aiHint.deweyCode);
-
-      // Prefer official crisp cover if available, otherwise captured thumbnail
-      setCoverUrl(result.officialCoverUrl || result.capturedThumbUrl);
-      setOverrideShelf(false);
-
-      if (result.fallbackNotice) {
-        setScanNotice(result.fallbackNotice);
-      } else if (!m.title) {
-        setScanNotice('لم نتمكن من قراءة عنوان واضح من الصورة — جرّب صورة أوضح أو أعد التصوير بإضاءة أفضل.');
-      } else {
-        setScanNotice(
-          result.engine === 'gemini'
-            ? 'تمت قراءة الغلاف بالذكاء الاصطناعي وتعبئة البيانات وتحديد الرف آلياً.'
-            : result.catalogMatches.length > 0
-            ? 'تمت قراءة الغلاف وجلب بياناته الرسمية من قواعد الكتب وتحديد الرف آلياً.'
-            : 'تم استخراج النص المبدئي من الغلاف — راجع البيانات قبل الحفظ.'
-        );
-      }
+      applyScanResult(result);
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'تعذّر تحليل صورة الغلاف. حاول بصورة أوضح أو أدخل البيانات يدوياً.'
+        err instanceof Error ? err.message : 'تعذّر تحليل الغلاف بالذكاء الاصطناعي حالياً.'
       );
     } finally {
       setCoverScanning(false);
@@ -306,29 +422,47 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       setOfficialCoverUrl(item.coverUrl);
       setCoverUrl(item.coverUrl);
     }
+    setCatalogMerged(item.source === 'merged' || Boolean(item.sources && item.sources.length > 1));
     setShowMatches(false);
-    setScanNotice('تم تحديث البيانات من الطبعة المختارة.');
+    setScanNotice(`تم تحديث البيانات من الطبعة المختارة (${formatCatalogSource(item)}).`);
   };
 
   const handleOnlineSearch = async (queryOverride?: string) => {
     const q = (queryOverride ?? searchTerm).trim();
     if (q.length < 2) return;
+
+    const isbnCheck = validateIsbnInput(q);
+    if (isbnCheck.isIsbnAttempt && !isbnCheck.valid) {
+      setSearchResults([]);
+      setSearchMessage(isbnCheck.error || 'رقم ISBN غير صحيح.');
+      return;
+    }
+
     setSearching(true);
     setSearchMessage('');
     try {
-      const cleanIsbn = q.replace(/[^0-9Xx]/g, '');
-      if (cleanIsbn.length === 10 || cleanIsbn.length === 13) {
-        const res = await fetch(`/api/books/isbn/${encodeURIComponent(cleanIsbn)}`);
+      if (isbnCheck.valid) {
+        const res = await fetch(`/api/books/isbn/${encodeURIComponent(isbnCheck.normalized)}`);
         const data = await res.json();
-        if (data?.result) {
-          setSearchResults([data.result]);
-          setSearching(false);
+        if (!res.ok) {
+          setSearchResults([]);
+          setSearchMessage(String(data?.error || 'رقم ISBN غير صالح.'));
           return;
         }
+        if (data?.result) {
+          const item = data.result as ExternalBookResult;
+          setSearchResults([item]);
+          setSearchMessage(`تم التحقق من ${isbnCheck.format} وجلب النتيجة من ${formatCatalogSource(item)}.`);
+          return;
+        }
+        setSearchResults([]);
+        setSearchMessage('رقم ISBN صحيح، لكن لم يُعثر عليه في الفهرسين — يمكنك إدخال البيانات يدوياً.');
+        return;
       }
+
       const res = await fetch(`/api/books/search?q=${encodeURIComponent(q)}`);
       const data = await res.json();
-      const items = Array.isArray(data?.results) ? data.results : [];
+      const items = Array.isArray(data?.results) ? (data.results as ExternalBookResult[]) : [];
       setSearchResults(items);
       if (items.length === 0) {
         setSearchMessage('لم نعثر على نتائج مطابقة — يمكنك إدخال البيانات يدوياً بالأسفل.');
@@ -351,57 +485,111 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setExternalCategories(item.categories || []);
     setCoverUrl(item.coverUrl || '');
     setOfficialCoverUrl(item.coverUrl || '');
+    setCatalogMerged(item.source === 'merged' || Boolean(item.sources && item.sources.length > 1));
     setSearchResults([]);
-    setSearchMessage('تم جلب بيانات الكتاب وتصنيفه آلياً بالأسفل.');
+    setSearchMessage(`تم جلب البيانات (${formatCatalogSource(item)}) وتصنيف الكتاب آلياً بالأسفل.`);
+  };
+
+  const handleDetectedBarcode = (rawCode: string) => {
+    const check = validateIsbnInput(rawCode);
+    if (!check.valid) return false;
+    stopBarcodeScanner();
+    setSearchTerm(check.normalized);
+    setIsbn(check.normalized);
+    setSearchMessage(`تم مسح ${check.format}: ${check.normalized} — جارٍ الجلب من الفهرسين...`);
+    void handleOnlineSearch(check.normalized);
+    return true;
   };
 
   const startBarcodeScan = async () => {
-    const win = window as unknown as {
-      BarcodeDetector?: new (opts: { formats: string[] }) => BarcodeDetectorLike;
-    };
-
-    if (!navigator.mediaDevices?.getUserMedia || !win.BarcodeDetector) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setSearchMessage(
-        'المسح المباشر للباركود غير مدعوم في هذا المتصفح. اكتب رقم الـ ISBN في خانة البحث أو استخدم زر تصوير الغلاف بالأعلى.'
+        'المتصفح لا يتيح الوصول إلى الكاميرا هنا. اكتب رقم الـ ISBN في خانة البحث أو صوّر الغلاف بالأعلى.'
       );
       return;
     }
 
-    try {
-      setScanningBarcode(true);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      const detector = new win.BarcodeDetector({
-        formats: ['ean_13', 'ean_8', 'upc_a'],
-      });
-      const interval = window.setInterval(async () => {
-        if (!videoRef.current || !streamRef.current) {
-          window.clearInterval(interval);
-          return;
+    const win = window as unknown as {
+      BarcodeDetector?: new (opts: { formats: string[] }) => BarcodeDetectorLike;
+    };
+
+    setSearchMessage('');
+    setScanningBarcode(true);
+
+    // Path A: Native BarcodeDetector (Chrome / Edge / Android)
+    if (win.BarcodeDetector) {
+      try {
+        setBarcodeEngineHint('وجّه الكاميرا نحو باركود الكتاب (EAN-13 / ISBN)');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+        });
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
         }
-        try {
-          const codes = await detector.detect(videoRef.current);
-          if (codes.length > 0 && codes[0].rawValue) {
-            const code = codes[0].rawValue;
-            window.clearInterval(interval);
+        const detector = new win.BarcodeDetector({
+          formats: ['ean_13', 'ean_8', 'upc_a'],
+        });
+        barcodeIntervalRef.current = window.setInterval(async () => {
+          if (!videoRef.current || !streamRef.current) {
             stopBarcodeScanner();
-            setSearchTerm(code);
-            setIsbn(code);
-            void handleOnlineSearch(code);
+            return;
           }
-        } catch {
-          // ignore transient frame error
+          try {
+            const codes = await detector.detect(videoRef.current);
+            for (const c of codes) {
+              if (c.rawValue && handleDetectedBarcode(c.rawValue)) {
+                return;
+              }
+            }
+          } catch {
+            // ignore transient frame error
+          }
+        }, 400);
+        return;
+      } catch {
+        stopBarcodeScanner();
+        setSearchMessage('تعذّر الوصول إلى الكاميرا. تأكد من منح الإذن أو اكتب رقم ISBN يدوياً.');
+        return;
+      }
+    }
+
+    // Path B: Lazy-loaded ZXing fallback for iOS Safari, Firefox & Desktop Safari
+    try {
+      setBarcodeEngineHint('تجهيز قارئ الباركود العالمي (يعمل على iPhone وSafari)...');
+      const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
+        import('@zxing/browser'),
+        import('@zxing/library'),
+      ]);
+
+      if (!videoRef.current) {
+        stopBarcodeScanner();
+        return;
+      }
+
+      const hints = new Map();
+      hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+        BarcodeFormat.EAN_13,
+        BarcodeFormat.EAN_8,
+        BarcodeFormat.UPC_A,
+      ]);
+      const reader = new BrowserMultiFormatReader(hints);
+      setBarcodeEngineHint('وجّه الكاميرا نحو باركود الكتاب (EAN-13 / ISBN)');
+
+      const controls = await reader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' } } },
+        videoRef.current,
+        (result) => {
+          if (result) {
+            handleDetectedBarcode(result.getText());
+          }
         }
-      }, 450);
+      );
+      zxingControlsRef.current = controls;
     } catch {
       stopBarcodeScanner();
-      setSearchMessage('تعذّر الوصول إلى الكاميرا. تأكد من منح الإذن أو اكتب رقم ISBN يدوياً.');
+      setSearchMessage('تعذّر تشغيل الكاميرا لمسح الباركود. تأكد من منح الإذن أو اكتب رقم ISBN يدوياً.');
     }
   };
 
@@ -507,6 +695,11 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
 
   if (!open) return null;
 
+  const bestCatalogMatch = catalogMatches[0] || null;
+  const catalogBadgeText = bestCatalogMatch
+    ? formatCatalogSource(bestCatalogMatch)
+    : 'لم يطابق في الفهرسين';
+
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="add-book-title">
       <div className="modal">
@@ -526,76 +719,91 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
 
         <form onSubmit={handleSubmit}>
           <div className="modal-body">
-            {/* Hero AI Cover Scanner Card */}
+            {/* Hero 3-Layer Cover Scanner Card */}
             {!editingBook && (
               <div className="cover-scan-hero" id="cover-scan-hero-card">
                 <div className="cover-scan-top">
                   <div>
                     <div className="cover-scan-title">
                       <Sparkles size={17} />
-                      <span>تصوير الغلاف وتعبئة البيانات آلياً</span>
+                      <span>تصوير الغلاف (3 طبقات خصوصية)</span>
                     </div>
                     <p className="cover-scan-desc">
-                      التقط صورة غلاف الكتاب وسيقرأ التطبيق العنوان والمؤلف ويجلب باقي البيانات ويختار الرف المناسب تلقائياً.
+                      قصّ الغلاف وقراءة محلية على جهازك أولاً، ثم مقابلة Google Books و Open Library، والذكاء الاصطناعي بطلبك فقط.
                     </p>
                   </div>
-                  <span className={`engine-badge ${geminiReady ? 'ai' : ''}`}>
-                    {geminiReady ? 'الذكاء البصري مفعّل' : 'المسح المدمج (مجاني)'}
+                  <span className={`engine-badge ${geminiReady && scanStrategy === 'ai_first' ? 'ai' : ''}`}>
+                    {geminiReady && scanStrategy === 'ai_first'
+                      ? 'ذكاء مباشر (حسب اختيارك)'
+                      : 'محلي أولاً + ذكاء عند الطلب'}
                   </span>
                 </div>
 
-                <div className="cover-scan-actions">
-                  <input
-                    ref={cameraScanInputRef}
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    onChange={(e) => void handleCoverScanFile(e)}
-                    style={{ display: 'none' }}
+                {cropperImage ? (
+                  <CoverCropper
+                    image={cropperImage}
+                    confirmLabel={
+                      geminiReady && scanStrategy === 'ai_first'
+                        ? 'قصّ وقراءة بالذكاء'
+                        : 'قصّ وقراءة على الجهاز'
+                    }
+                    onConfirm={(canvas) => void handleCropConfirm(canvas)}
+                    onCancel={() => setCropperImage(null)}
                   />
-                  <input
-                    ref={galleryScanInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => void handleCoverScanFile(e)}
-                    style={{ display: 'none' }}
-                  />
+                ) : (
+                  <div className="cover-scan-actions">
+                    <input
+                      ref={cameraScanInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => void handleCoverScanFile(e)}
+                      style={{ display: 'none' }}
+                    />
+                    <input
+                      ref={galleryScanInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleCoverScanFile(e)}
+                      style={{ display: 'none' }}
+                    />
 
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    id="scan-cover-camera-btn"
-                    disabled={coverScanning}
-                    onClick={() => cameraScanInputRef.current?.click()}
-                  >
-                    <Camera size={17} />
-                    <span>التقاط صورة الغلاف بالكاميرا</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    id="scan-cover-gallery-btn"
-                    disabled={coverScanning}
-                    onClick={() => galleryScanInputRef.current?.click()}
-                  >
-                    <ImageIcon size={16} />
-                    <span>اختيار صورة غلاف</span>
-                  </button>
-
-                  {!geminiReady && onOpenAiSettings && (
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        onClose();
-                        onOpenAiSettings();
-                      }}
+                      className="btn btn-primary"
+                      id="scan-cover-camera-btn"
+                      disabled={coverScanning}
+                      onClick={() => cameraScanInputRef.current?.click()}
                     >
-                      تفعيل الذكاء الفائق (مفتاح مجاني)
+                      <Camera size={17} />
+                      <span>تصوير الغلاف وقصّه</span>
                     </button>
-                  )}
-                </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      id="scan-cover-gallery-btn"
+                      disabled={coverScanning}
+                      onClick={() => galleryScanInputRef.current?.click()}
+                    >
+                      <ImageIcon size={16} />
+                      <span>اختيار صورة غلاف</span>
+                    </button>
+
+                    {!geminiReady && onOpenAiSettings && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          onClose();
+                          onOpenAiSettings();
+                        }}
+                      >
+                        إضافة مفتاح الذكاء (اختياري)
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {coverScanning && (
                   <div className="scan-progress-wrap" role="status" aria-live="polite">
@@ -612,7 +820,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                   </div>
                 )}
 
-                {!coverScanning && (scanNotice || capturedThumbUrl) && (
+                {!coverScanning && !cropperImage && (scanNotice || capturedThumbUrl) && (
                   <div className="scan-result-strip">
                     {capturedThumbUrl && (
                       <img
@@ -623,10 +831,15 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                     )}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       {scanEngineUsed && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
-                          <span className={`pill ${scanEngineUsed === 'gemini' ? 'auto' : ''}`}>
-                            {scanEngineUsed === 'gemini' ? 'قراءة ذكية فائقة' : 'المسح المدمج'}
+                        <div className="layer-badges">
+                          <span className={`layer-badge ${scanEngineUsed === 'gemini' || localConfidence === 'high' ? 'ok' : ''}`}>
+                            {scanEngineUsed === 'gemini'
+                              ? 'طبقة 3: قراءة ذكية بطلبك'
+                              : 'طبقة 1: قراءة محلية على الجهاز'}
                             {scanDurationMs ? ` • ${(scanDurationMs / 1000).toFixed(1)} ث` : ''}
+                          </span>
+                          <span className={`layer-badge ${catalogMerged ? 'merged' : bestCatalogMatch ? 'ok' : ''}`}>
+                            طبقة 2: {catalogBadgeText}
                           </span>
                           <button
                             type="button"
@@ -644,6 +857,34 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                           {scanNotice}
                         </div>
                       )}
+
+                      {/* Explicit Layer 3 on-demand AI trigger */}
+                      {preparedCover && scanEngineUsed !== 'gemini' && (
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                          <button
+                            type="button"
+                            id="ask-ai-cover-btn"
+                            className={`btn btn-sm ${needsAiOffer ? 'btn-brass' : 'btn-secondary'}`}
+                            onClick={() => void handleAskAiForCover()}
+                          >
+                            <Sparkles size={14} />
+                            <span>اسأل الذكاء أن يقرأ الغلاف</span>
+                          </button>
+                          {!geminiReady && onOpenAiSettings && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => {
+                                onClose();
+                                onOpenAiSettings();
+                              }}
+                            >
+                              تفعيل المفتاح المجاني
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       {capturedThumbUrl && officialCoverUrl && (
                         <div className="cover-choice-pills">
                           <button
@@ -651,7 +892,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                             className={`chip ${coverUrl === capturedThumbUrl ? 'active' : ''}`}
                             onClick={() => setCoverUrl(capturedThumbUrl)}
                           >
-                            صورتي الملتقطة
+                            صورتي المقصوصة
                           </button>
                           <button
                             type="button"
@@ -705,6 +946,9 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                             {item.publisher ? ` • ${item.publisher}` : ''}
                             {item.publishedYear ? ` (${item.publishedYear})` : ''}
                           </div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--accent-primary)', marginTop: 2 }}>
+                            {formatCatalogSource(item)}
+                          </div>
                         </div>
                       </button>
                     ))}
@@ -713,7 +957,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
               </div>
             )}
 
-            {/* Secondary Search & ISBN Bar */}
+            {/* Secondary Search, ISBN Checksum & Universal Barcode Scanner */}
             {!editingBook && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -744,6 +988,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
+                    id="scan-barcode-btn"
                     onClick={scanningBarcode ? stopBarcodeScanner : () => void startBarcodeScan()}
                   >
                     <ScanBarcode size={15} />
@@ -754,11 +999,24 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                 {scanningBarcode && (
                   <div className="scanner-box">
                     <video ref={videoRef} playsInline muted />
+                    <div className="scanner-reticle" />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm scanner-stop-btn"
+                      onClick={stopBarcodeScanner}
+                    >
+                      إيقاف الكاميرا
+                    </button>
+                  </div>
+                )}
+                {scanningBarcode && barcodeEngineHint && (
+                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)', textAlign: 'center' }}>
+                    {barcodeEngineHint}
                   </div>
                 )}
 
                 {searchMessage && (
-                  <div style={{ fontSize: '0.82rem', color: 'var(--accent-primary)' }}>
+                  <div style={{ fontSize: '0.82rem', color: searchMessage.includes('غير صحيح') || searchMessage.includes('غير صالح') ? 'var(--accent-danger)' : 'var(--accent-primary)' }}>
                     {searchMessage}
                   </div>
                 )}
@@ -786,6 +1044,10 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                           <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
                             {item.author || 'مؤلف غير مذكور'}
                             {item.publishedYear ? ` • ${item.publishedYear}` : ''}
+                            {item.pageCount > 0 ? ` • ${item.pageCount} ص` : ''}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--accent-primary)', marginTop: 2 }}>
+                            {formatCatalogSource(item)}
                           </div>
                         </div>
                       </button>
@@ -862,6 +1124,19 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                   onChange={(e) => setIsbn(e.target.value)}
                   placeholder="978..."
                 />
+                {isbn.trim() && isbnValidation.isIsbnAttempt && (
+                  <div
+                    style={{
+                      fontSize: '0.74rem',
+                      marginTop: 3,
+                      color: isbnValidation.valid ? 'var(--accent-success)' : 'var(--accent-danger)',
+                    }}
+                  >
+                    {isbnValidation.valid
+                      ? `رقم ${isbnValidation.format} صحيح`
+                      : 'خانة التحقق غير صحيحة — راجع الرقم'}
+                  </div>
+                )}
               </div>
 
               <div className="form-field">

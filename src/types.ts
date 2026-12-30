@@ -99,7 +99,8 @@ export interface PlacementRule {
 }
 
 export interface ExternalBookResult {
-  source: 'google_books' | 'open_library';
+  source: 'google_books' | 'open_library' | 'merged';
+  sources?: Array<'google_books' | 'open_library'>;
   title: string;
   author: string;
   publisher: string;

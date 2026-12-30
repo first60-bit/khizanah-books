@@ -19,9 +19,12 @@ import {
 } from 'lucide-react';
 import {
   clearGeminiKey,
+  getCoverScanStrategy,
   getSavedGeminiKey,
+  saveCoverScanStrategy,
   saveGeminiKey,
   verifyGeminiKey,
+  type CoverScanStrategy,
 } from '../engine/coverScanner';
 import {
   clearCustomCloudConfig,
@@ -125,6 +128,7 @@ export const StorageSettingsView: React.FC<StorageSettingsViewProps> = ({
 
   const [geminiKeyInput, setGeminiKeyInput] = useState(() => getSavedGeminiKey());
   const [geminiActive, setGeminiActive] = useState(() => getSavedGeminiKey().length >= 12);
+  const [scanStrategy, setScanStrategy] = useState<CoverScanStrategy>(() => getCoverScanStrategy());
   const [verifyingKey, setVerifyingKey] = useState(false);
   const [keyStatusMsg, setKeyStatusMsg] = useState('');
   const [keyStatusOk, setKeyStatusOk] = useState(false);
@@ -819,8 +823,37 @@ export const StorageSettingsView: React.FC<StorageSettingsViewProps> = ({
           </span>
         </div>
         <p className="card-desc">
-          يعمل المسح الآلي المدمج مباشرة بدون أي مفتاح. وللحصول على قراءة فائقة الدقة حتى مع الخطوط العربية المزخرفة واستنتاج التصنيف والنبذة تلقائياً، يمكنك إضافة مفتاح Gemini المجاني من Google AI Studio.
+          الافتراضي هو العمل على <strong>3 طبقات خصوصية</strong>: قراءة محلية على جهازك أولاً، ثم مقابلة Google Books و Open Library، ولا تُرسل الصورة للذكاء الاصطناعي إلا عند ضغطك على «اسأل الذكاء أن يقرأ الغلاف». يمكنك إضافة مفتاح Gemini المجاني من Google AI Studio لاستخدامه عند الطلب أو مباشرة.
         </p>
+
+        <div className="form-field" style={{ maxWidth: 640, marginBottom: 14 }}>
+          <label className="form-label" htmlFor="cover-scan-strategy-select">
+            أسلوب قراءة الغلاف الافتراضي
+          </label>
+          <select
+            id="cover-scan-strategy-select"
+            className="select"
+            value={scanStrategy}
+            onChange={(e) => {
+              const next = e.target.value as CoverScanStrategy;
+              saveCoverScanStrategy(next);
+              setScanStrategy(next);
+              setKeyStatusOk(true);
+              setKeyStatusMsg(
+                next === 'ai_first'
+                  ? 'تم اختيار الإرسال المباشر للذكاء البصري عند التصوير (يتطلب مفتاح Gemini).'
+                  : 'تم اختيار نظام الطبقات الثلاث: قراءة محلية أولاً ← الفهرسين ← الذكاء عند الطلب فقط.'
+              );
+            }}
+          >
+            <option value="layered_on_demand">
+              3 طبقات (الافتراضي — أعلى خصوصية): قراءة محلية أولاً ← الفهرسين ← الذكاء عند الطلب فقط
+            </option>
+            <option value="ai_first">
+              الذكاء البصري مباشرة عند التصوير (أسرع للكتب التراثية ذات الخطوط المزخرفة)
+            </option>
+          </select>
+        </div>
 
         <div className="form-field" style={{ maxWidth: 640 }}>
           <label className="form-label" htmlFor="gemini-api-key-input">

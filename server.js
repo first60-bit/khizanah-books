@@ -43,6 +43,125 @@ function toHttpsUrl(url) {
   return '';
 }
 
+const ARABIC_INDIC_MAP = {
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+  '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+};
+
+function toAsciiDigits(raw) {
+  return String(raw || '').replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch);
+}
+
+function normalizeIsbn(raw) {
+  return toAsciiDigits(raw)
+    .toUpperCase()
+    .replace(/ISBN(?:[-\s:]*(?:10|13))?/g, '')
+    .replace(/[^0-9X]/g, '')
+    .slice(0, 17);
+}
+
+function isValidIsbn10(raw) {
+  const isbn = normalizeIsbn(raw);
+  if (!/^\d{9}[\dX]$/.test(isbn)) return false;
+  let sum = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const ch = isbn[i];
+    sum += (ch === 'X' ? 10 : Number(ch)) * (10 - i);
+  }
+  return sum % 11 === 0;
+}
+
+function isValidIsbn13(raw) {
+  const isbn = normalizeIsbn(raw);
+  if (!/^(?:978|979)\d{10}$/.test(isbn)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    sum += Number(isbn[i]) * (i % 2 === 0 ? 1 : 3);
+  }
+  return (10 - (sum % 10)) % 10 === Number(isbn[12]);
+}
+
+function isValidIsbn(raw) {
+  return isValidIsbn10(raw) || isValidIsbn13(raw);
+}
+
+function normalizeMatchText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasArabicText(str) {
+  return /[\u0600-\u06FF]/.test(String(str || ''));
+}
+
+function mergeCategories(listA, listB) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...(Array.isArray(listA) ? listA : []), ...(Array.isArray(listB) ? listB : [])]) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function mergeExternalBooks(primary, secondary) {
+  if (!secondary) return primary;
+  const sourcesSet = new Set([
+    ...(Array.isArray(primary.sources) ? primary.sources : primary.source && primary.source !== 'merged' ? [primary.source] : []),
+    ...(Array.isArray(secondary.sources) ? secondary.sources : secondary.source && secondary.source !== 'merged' ? [secondary.source] : []),
+  ]);
+  const sources = Array.from(sourcesSet);
+
+  const primaryTitle = String(primary.title || '').trim();
+  const secondaryTitle = String(secondary.title || '').trim();
+  const title =
+    primaryTitle && secondaryTitle && !hasArabicText(primaryTitle) && hasArabicText(secondaryTitle)
+      ? secondaryTitle
+      : primaryTitle || secondaryTitle;
+
+  const pIsbn = normalizeIsbn(primary.isbn);
+  const sIsbn = normalizeIsbn(secondary.isbn);
+  const isbn =
+    pIsbn.length === 13
+      ? pIsbn
+      : sIsbn.length === 13
+      ? sIsbn
+      : pIsbn || sIsbn || String(primary.isbn || secondary.isbn || '').trim();
+
+  const pDesc = String(primary.description || '').trim();
+  const sDesc = String(secondary.description || '').trim();
+  const description = (sDesc.length > pDesc.length ? sDesc : pDesc).slice(0, 1200);
+
+  return {
+    source: sources.length > 1 ? 'merged' : sources[0] || primary.source || 'google_books',
+    sources,
+    title,
+    author: String(primary.author || '').trim() || String(secondary.author || '').trim(),
+    publisher: String(primary.publisher || '').trim() || String(secondary.publisher || '').trim(),
+    publishedYear: Number(primary.publishedYear) > 0 ? Number(primary.publishedYear) : Number(secondary.publishedYear) || 0,
+    pageCount: Number(primary.pageCount) > 0 ? Number(primary.pageCount) : Number(secondary.pageCount) || 0,
+    isbn,
+    description,
+    categories: mergeCategories(primary.categories, secondary.categories),
+    coverUrl: String(primary.coverUrl || '').trim() || String(secondary.coverUrl || '').trim(),
+    language: String(primary.language || '').trim() || String(secondary.language || '').trim(),
+  };
+}
+
 function normalizeGoogleBook(item) {
   const info = item?.volumeInfo || {};
   const identifiers = Array.isArray(info.industryIdentifiers) ? info.industryIdentifiers : [];
@@ -56,6 +175,7 @@ function normalizeGoogleBook(item) {
 
   return {
     source: 'google_books',
+    sources: ['google_books'],
     title: String(info.title || '').trim(),
     author: Array.isArray(info.authors) ? info.authors.join('، ').trim() : '',
     publisher: String(info.publisher || '').trim(),
@@ -78,6 +198,7 @@ function normalizeOpenLibraryDoc(doc) {
 
   return {
     source: 'open_library',
+    sources: ['open_library'],
     title: String(doc?.title || '').trim(),
     author: Array.isArray(doc?.author_name) ? doc.author_name.slice(0, 3).join('، ').trim() : '',
     publisher: Array.isArray(doc?.publisher) ? String(doc.publisher[0] || '').trim() : '',
@@ -92,14 +213,34 @@ function normalizeOpenLibraryDoc(doc) {
 }
 
 function dedupeResults(items) {
-  const seen = new Set();
+  const byIsbn = new Map();
+  const byTitleAuthor = new Map();
   const output = [];
+
   for (const item of items) {
-    if (!item.title) continue;
-    const key = (item.isbn || `${item.title.toLowerCase()}::${item.author.toLowerCase()}`).trim();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    output.push(item);
+    if (!item?.title) continue;
+    const isbnKey = normalizeIsbn(item.isbn);
+    const taKey = `${normalizeMatchText(item.title)}::${normalizeMatchText(item.author)}`;
+
+    let existingIdx = -1;
+    if (isbnKey && byIsbn.has(isbnKey)) {
+      existingIdx = byIsbn.get(isbnKey);
+    } else if (taKey && taKey !== '::' && byTitleAuthor.has(taKey)) {
+      existingIdx = byTitleAuthor.get(taKey);
+    }
+
+    if (existingIdx >= 0) {
+      const merged = mergeExternalBooks(output[existingIdx], item);
+      output[existingIdx] = merged;
+      const mergedIsbn = normalizeIsbn(merged.isbn);
+      if (mergedIsbn) byIsbn.set(mergedIsbn, existingIdx);
+      if (taKey && taKey !== '::') byTitleAuthor.set(taKey, existingIdx);
+    } else {
+      const idx = output.length;
+      output.push(item);
+      if (isbnKey) byIsbn.set(isbnKey, idx);
+      if (taKey && taKey !== '::') byTitleAuthor.set(taKey, idx);
+    }
   }
   return output;
 }
@@ -109,7 +250,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 4000) {
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
       Accept: 'application/json',
-      'User-Agent': 'KhizanahSmartLibrary/2.1',
+      'User-Agent': 'KhizanahSmartLibrary/2.3',
     },
   });
   if (!res.ok) return null;
@@ -130,42 +271,55 @@ async function searchExternalCatalog(query) {
 }
 
 async function lookupExternalByIsbn(rawIsbnInput) {
-  const rawIsbn = String(rawIsbnInput || '').replace(/[^0-9Xx]/g, '').slice(0, 17);
-  if (rawIsbn.length < 10) return null;
+  const rawIsbn = normalizeIsbn(rawIsbnInput);
+  if (!isValidIsbn(rawIsbn)) return null;
+
   const [googleData, openLibData] = await Promise.all([
     fetchJsonWithTimeout(`https://www.googleapis.com/books/v1/volumes?q=isbn:${rawIsbn}&maxResults=3`, 3500).catch(() => null),
     fetchJsonWithTimeout(`https://openlibrary.org/api/books?bibkeys=ISBN:${rawIsbn}&format=json&jscmd=data`, 3500).catch(() => null),
   ]);
 
-  const googleItem = Array.isArray(googleData?.items) && googleData.items.length > 0
-    ? normalizeGoogleBook(googleData.items[0])
-    : null;
-
-  if (googleItem && googleItem.title) {
-    return { ...googleItem, isbn: googleItem.isbn || rawIsbn };
-  }
+  const googleItem =
+    Array.isArray(googleData?.items) && googleData.items.length > 0
+      ? normalizeGoogleBook(googleData.items[0])
+      : null;
 
   const olEntry = openLibData?.[`ISBN:${rawIsbn}`];
-  if (olEntry && olEntry.title) {
-    const publishDate = String(olEntry.publish_date || '');
-    const yearMatch = publishDate.match(/\d{4}/);
-    return {
-      source: 'open_library',
-      title: String(olEntry.title || '').trim(),
-      author: Array.isArray(olEntry.authors)
-        ? olEntry.authors.map((a) => a.name).filter(Boolean).join('، ')
-        : '',
-      publisher: Array.isArray(olEntry.publishers) ? String(olEntry.publishers[0]?.name || '') : '',
-      publishedYear: yearMatch ? Number(yearMatch[0]) : 0,
-      pageCount: Number(olEntry.number_of_pages) > 0 ? Number(olEntry.number_of_pages) : 0,
-      isbn: rawIsbn,
-      description: '',
-      categories: Array.isArray(olEntry.subjects)
-        ? olEntry.subjects.map((s) => s.name).filter(Boolean).slice(0, 6)
-        : [],
-      coverUrl: toHttpsUrl(olEntry.cover?.medium || olEntry.cover?.small || ''),
-      language: '',
-    };
+  const olItem =
+    olEntry && olEntry.title
+      ? (() => {
+          const publishDate = String(olEntry.publish_date || '');
+          const yearMatch = publishDate.match(/\d{4}/);
+          return {
+            source: 'open_library',
+            sources: ['open_library'],
+            title: String(olEntry.title || '').trim(),
+            author: Array.isArray(olEntry.authors)
+              ? olEntry.authors.map((a) => a.name).filter(Boolean).join('، ')
+              : '',
+            publisher: Array.isArray(olEntry.publishers) ? String(olEntry.publishers[0]?.name || '') : '',
+            publishedYear: yearMatch ? Number(yearMatch[0]) : 0,
+            pageCount: Number(olEntry.number_of_pages) > 0 ? Number(olEntry.number_of_pages) : 0,
+            isbn: rawIsbn,
+            description: '',
+            categories: Array.isArray(olEntry.subjects)
+              ? olEntry.subjects.map((s) => s.name).filter(Boolean).slice(0, 6)
+              : [],
+            coverUrl: toHttpsUrl(olEntry.cover?.medium || olEntry.cover?.small || ''),
+            language: '',
+          };
+        })()
+      : null;
+
+  if (googleItem?.title && olItem?.title) {
+    const merged = mergeExternalBooks(googleItem, olItem);
+    return { ...merged, isbn: merged.isbn || rawIsbn };
+  }
+  if (googleItem?.title) {
+    return { ...googleItem, isbn: googleItem.isbn || rawIsbn };
+  }
+  if (olItem?.title) {
+    return { ...olItem, isbn: olItem.isbn || rawIsbn };
   }
   return null;
 }
@@ -371,9 +525,9 @@ app.get('/api/books/search', async (req, res) => {
 });
 
 app.get('/api/books/isbn/:isbn', async (req, res) => {
-  const rawIsbn = String(req.params.isbn || '').replace(/[^0-9Xx]/g, '').slice(0, 17);
-  if (rawIsbn.length < 10) {
-    return res.status(400).json({ result: null, error: 'رقم ISBN غير صالح' });
+  const rawIsbn = normalizeIsbn(req.params.isbn);
+  if (!isValidIsbn(rawIsbn)) {
+    return res.status(400).json({ result: null, error: 'رقم ISBN غير صالح (خطأ في خانة التحقق).' });
   }
   const result = await lookupExternalByIsbn(rawIsbn);
   return res.json({ result });
